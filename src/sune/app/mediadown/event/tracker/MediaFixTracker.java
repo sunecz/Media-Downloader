@@ -4,7 +4,8 @@ package sune.app.mediadown.event.tracker;
 public class MediaFixTracker extends SimpleTracker {
 	
 	private double currentTime;
-	private double totalTime;
+	// Volatile, as it may be set later from another thread
+	private volatile double totalTime;
 	private String step;
 	private String state;
 	
@@ -46,7 +47,8 @@ public class MediaFixTracker extends SimpleTracker {
 	
 	@Override
 	public double progress() {
-		return currentTime / totalTime;
+		double totalTime = this.totalTime;
+		return totalTime > 0.0 ? currentTime / totalTime : PipelineProgress.INDETERMINATE;
 	}
 	
 	public double currentTime() {
@@ -55,6 +57,14 @@ public class MediaFixTracker extends SimpleTracker {
 	
 	public double totalTime() {
 		return totalTime;
+	}
+	
+	public boolean hasTotal() {
+		return totalTime > 0.0;
+	}
+	
+	public void totalTime(double totalTime) {
+		this.totalTime = totalTime;
 	}
 	
 	public String step() {

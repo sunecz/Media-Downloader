@@ -3,7 +3,8 @@ package sune.app.mediadown.event.tracker;
 public class ConversionTracker extends SimpleTracker {
 	
 	private double currentTime;
-	private double totalTime;
+	// Volatile, as it may be set later from another thread
+	private volatile double totalTime;
 	/** @since 00.02.08 */
 	private final boolean isMerge;
 	
@@ -35,7 +36,8 @@ public class ConversionTracker extends SimpleTracker {
 	/** @since 00.02.08 */
 	@Override
 	public double progress() {
-		return currentTime / totalTime;
+		double totalTime = this.totalTime;
+		return totalTime > 0.0 ? currentTime / totalTime : PipelineProgress.INDETERMINATE;
 	}
 	
 	/** @since 00.02.08 */
@@ -46,5 +48,15 @@ public class ConversionTracker extends SimpleTracker {
 	/** @since 00.02.08 */
 	public double totalTime() {
 		return totalTime;
+	}
+	
+	/** @since 00.02.09 */
+	public boolean hasTotal() {
+		return totalTime > 0.0;
+	}
+	
+	/** @since 00.02.09 */
+	public void totalTime(double totalTime) {
+		this.totalTime = totalTime;
 	}
 }

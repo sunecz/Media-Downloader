@@ -596,7 +596,7 @@ public final class FFmpeg {
 			command.addOptions(
 				Options.yes(),
 				Options.hideBanner(),
-				Options.logWarning(),
+				Options.logInfo(),
 				Options.stats()
 			);
 			
@@ -861,6 +861,7 @@ public final class FFmpeg {
 		private static Option YES;
 		private static Option HIDE_BANNER;
 		private static Option LOG_WARNING;
+		private static Option LOG_INFO;
 		private static Option STATS;
 		private static Option CODEC_COPY;
 		private static Option VIDEO_CODEC_COPY;
@@ -899,6 +900,13 @@ public final class FFmpeg {
 			return LOG_WARNING == null
 						? LOG_WARNING = Option.ofShort("loglevel", "warning")
 						: LOG_WARNING;
+		}
+		
+		/** @since 00.02.09 */
+		public static final Option logInfo() {
+			return LOG_INFO == null
+						? LOG_INFO = Option.ofShort("loglevel", "info")
+						: LOG_INFO;
 		}
 		
 		public static final Option stats() {

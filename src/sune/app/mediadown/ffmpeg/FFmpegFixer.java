@@ -25,6 +25,7 @@ import sune.app.mediadown.event.tracker.PipelineStates;
 import sune.app.mediadown.event.tracker.TrackerManager;
 import sune.app.mediadown.ffmpeg.FFmpeg.Options;
 import sune.app.mediadown.media.Media;
+import sune.app.mediadown.media.MediaConstants;
 import sune.app.mediadown.media.MediaFormat;
 import sune.app.mediadown.media.MediaFormat.MediaFormatType;
 import sune.app.mediadown.media.MediaType;
@@ -40,7 +41,7 @@ import sune.app.mediadown.util.Utils;
 /** @since 00.02.09 */
 public final class FFmpegFixer implements MediaFixer {
 	
-	private static final Regex REGEX_LINE_PROGRESS = Regex.of("^(?:frame|size)=.*?time=(.*?)\\s.*$");
+	private static final Regex REGEX_LINE_PROGRESS = Regex.of("^(?:frame|size)=.*?time=(-?\\d+:\\d+:\\d+(?:\\.\\d+)?)\\s.*$");
 	
 	private final InternalState state = new InternalState(TaskStates.INITIAL);
 	private final EventRegistry<MediaFixEvent> eventRegistry = new EventRegistry<>();
@@ -55,6 +56,8 @@ public final class FFmpegFixer implements MediaFixer {
 	private final List<Path> tempPaths = new ArrayList<>();
 	private Exception exception;
 	private final ReusableMatcher matcher = REGEX_LINE_PROGRESS.reusableMatcher();
+	private final DurationScanner durationScanner = new DurationScanner();
+	private boolean scanDuration;
 	
 	public FFmpegFixer(TrackerManager trackerManager) {
 		this.trackerManager = Objects.requireNonNull(trackerManager);
@@ -62,13 +65,27 @@ public final class FFmpegFixer implements MediaFixer {
 	
 	private final void outputHandler(String line) {
 		matcher.reset(line);
-		if(!matcher.matches()) return; // Not a progress info
+		
+		if(!matcher.matches()) {
+			// Not progress, maybe a duration
+			if(scanDuration) {
+				durationScanner.accept(line);
+			}
+			
+			return;
+		}
+		
+		if(scanDuration && durationScanner.isKnown()) {
+			tracker.totalTime(durationScanner.duration());
+		}
+		
 		String time = matcher.group(1);
 		tracker.update(Utils.convertToSeconds(time));
 		eventRegistry.call(MediaFixEvent.UPDATE, this);
 	}
 	
 	private final int doCommand(FFmpeg.Command command) throws Exception {
+		durationScanner.reset();
 		process = FFmpeg.createAsynchronousProcess(this::outputHandler);
 		
 		if(process == null) {
@@ -226,7 +243,7 @@ public final class FFmpegFixer implements MediaFixer {
 		command.addOptions(
 			Options.yes(),
 			Options.hideBanner(),
-			Options.logWarning(),
+			Options.logInfo(),
 			Options.stats()
 		);
 		
@@ -240,9 +257,13 @@ public final class FFmpegFixer implements MediaFixer {
 		mapInputs.clear();
 		
 		List<String> steps = output.media().metadata().get("media.fix.steps");
-		double duration = inputs.stream().mapToDouble(ConversionMedia::duration).max().getAsDouble();
+		double duration = inputs.stream()
+			.mapToDouble(ConversionMedia::duration)
+			.filter((d) -> d > 0.0)
+			.max().orElse(MediaConstants.UNKNOWN_DURATION);
 		
 		tracker = new MediaFixTracker(duration);
+		scanDuration = !tracker.hasTotal();
 		tracker.updateState(PipelineStates.MEDIA_FIX);
 		trackerManager.tracker(tracker);
 		

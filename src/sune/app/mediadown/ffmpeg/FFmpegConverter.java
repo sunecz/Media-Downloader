@@ -35,7 +35,7 @@ import sune.app.mediadown.util.Utils.Ignore;
 /** @since 00.02.08 */
 public final class FFmpegConverter implements Converter {
 	
-	private static final Regex REGEX_LINE_PROGRESS = Regex.of("^(?:frame|size)=.*?time=(.*?)\\s.*$");
+	private static final Regex REGEX_LINE_PROGRESS = Regex.of("^(?:frame|size)=.*?time=(-?\\d+:\\d+:\\d+(?:\\.\\d+)?)\\s.*$");
 	
 	private final InternalState state = new InternalState(TaskStates.INITIAL);
 	private final EventRegistry<ConversionEvent> eventRegistry = new EventRegistry<>();
@@ -47,6 +47,8 @@ public final class FFmpegConverter implements Converter {
 	
 	private Exception exception;
 	private final ReusableMatcher matcher = REGEX_LINE_PROGRESS.reusableMatcher();
+	/** @since 00.02.09 */
+	private final DurationScanner durationScanner = new DurationScanner();
 	/** @since 00.02.09 */
 	private BufferedWriter writerLog;
 	
@@ -92,7 +94,20 @@ public final class FFmpegConverter implements Converter {
 	private final void outputHandler(String line) {
 		log(line); // Always log the line
 		matcher.reset(line);
-		if(!matcher.matches()) return; // Not a progress info
+		
+		if(!matcher.matches()) {
+			// Not progress, maybe a duration
+			if(!tracker.hasTotal()) {
+				durationScanner.accept(line);
+			}
+			
+			return;
+		}
+		
+		if(!tracker.hasTotal() && durationScanner.isKnown()) {
+			tracker.totalTime(durationScanner.duration());
+		}
+		
 		String time = matcher.group(1);
 		tracker.update(Utils.convertToSeconds(time));
 		eventRegistry.call(ConversionEvent.UPDATE, this);
