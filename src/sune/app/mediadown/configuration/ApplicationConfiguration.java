@@ -29,54 +29,15 @@ import sune.app.mediadown.util.Utils.Ignore;
 import sune.util.ssdf2.SSDCollection;
 
 /** @since 00.02.04 */
-public class ApplicationConfiguration extends Configuration implements ApplicationConfigurationAccessor {
+public abstract class ApplicationConfiguration extends Configuration implements ApplicationConfigurationAccessor {
 	
 	private static final String NAME = "application";
 	
-	private final Path path;
-	
-	private Language language;
-	private Theme theme;
-	private boolean autoUpdateCheck;
-	private int acceleratedDownload;
-	private int parallelDownloads;
-	private int parallelConversions;
-	private boolean computeStreamSize;
-	/** @since 00.02.08 */
-	private int requestConnectTimeout;
-	/** @since 00.02.08 */
-	private int requestReadTimeout;
-	private boolean checkResourcesIntegrity;
-	private boolean plugins_autoUpdateCheck;
-	/** @since 00.02.05 */
-	private Path history_lastDirectory;
-	/** @since 00.02.05 */
-	private MediaFormat history_lastOpenFormat;
-	/** @since 00.02.05 */
-	private MediaFormat history_lastSaveFormat;
-	/** @since 00.02.05 */
-	private MediaTitleFormat naming_mediaTitleFormat;
-	/** @since 00.02.05 */
-	private String naming_customMediaTitleFormat;
-	/** @since 00.02.07 */
-	private boolean autoEnableClipboardWatcher;
 	/** @since 00.02.09 */
-	private ConversionProvider conversionProvider;
-	/** @since 00.02.09 */
-	private boolean checkMessagesOnStartup;
-	/** @since 00.02.09 */
-	private String reportEmail;
-	/** @since 00.02.09 */
-	private Channel update_channel;
-	/** @since 00.02.09 */
-	private List<String> update_registries;
-	
-	private ApplicationConfiguration(Path path, String name, SSDCollection data, Map<String, ConfigurationProperty<?>> properties) {
-		super(name, data, properties);
-		this.path = Objects.requireNonNull(path);
-		this.loadFields();
+	protected ApplicationConfiguration(SSDCollection data, Map<String, ConfigurationProperty<?>> properties) {
+		super(NAME, data, properties);
 	}
-	
+
 	public static final ApplicationConfiguration.Builder builder(Path path) {
 		ApplicationConfiguration.Builder builder = new ApplicationConfiguration.Builder(path);
 		
@@ -201,186 +162,144 @@ public class ApplicationConfiguration extends Configuration implements Applicati
 		return builder;
 	}
 	
-	/** @since 00.02.05 */
-	private final void loadFields() {
-		autoUpdateCheck = booleanValue(PROPERTY_AUTO_UPDATE_CHECK);
-		acceleratedDownload = intValue(PROPERTY_ACCELERATED_DOWNLOAD);
-		parallelDownloads = intValue(PROPERTY_PARALLEL_DOWNLOADS);
-		parallelConversions = intValue(PROPERTY_PARALLEL_CONVERSIONS);
-		computeStreamSize = booleanValue(PROPERTY_COMPUTE_STREAM_SIZE);
-		requestConnectTimeout = intValue(PROPERTY_REQUEST_CONNECT_TIMEOUT);
-		requestReadTimeout = intValue(PROPERTY_REQUEST_READ_TIMEOUT);
-		checkResourcesIntegrity = booleanValue(PROPERTY_CHECK_RESOURCES_INTEGRITY);
-		plugins_autoUpdateCheck = booleanValue(PROPERTY_PLUGINS_AUTO_UPDATE_CHECK);
-		language = Optional.ofNullable(ResourceRegistry.language(stringValue(PROPERTY_LANGUAGE)))
-				           .orElseGet(() -> ResourceRegistry.language("english"));
-		theme = Optional.ofNullable(ResourceRegistry.theme(stringValue(PROPERTY_THEME)))
-				        .orElseGet(Theme::ofDefault);
-		history_lastDirectory = Optional.<Path>ofNullable(typeValue(PROPERTY_HISTORY_LAST_DIRECTORY))
-				                        .filter(Files::isDirectory)
-				                        .orElse(null);
-		history_lastOpenFormat = Optional.<MediaFormat>ofNullable(typeValue(PROPERTY_HISTORY_LAST_OPEN_FORMAT))
-				                         .orElse(MediaFormat.UNKNOWN);
-		history_lastSaveFormat = Optional.<MediaFormat>ofNullable(typeValue(PROPERTY_HISTORY_LAST_SAVE_FORMAT))
-				                         .orElse(MediaFormat.UNKNOWN);
+	/** @since 00.02.09 */
+	private static final class Built extends ApplicationConfiguration {
 		
-		// Initialize the custom media title format first, so we can register it before getting
-		// the actual media title format that will be used throughout the program.
-		naming_customMediaTitleFormat = Optional.ofNullable(stringValue(PROPERTY_NAMING_CUSTOM_MEDIA_TITLE_FORMAT))
-				                                .map((s) -> Ignore.call(() -> MediaTitleFormat.of(s)) != null ? s : null)
-				                                .orElse(null);
+		private final Path path;
 		
-		// Register the custom media title format, if present
-		if(naming_customMediaTitleFormat != null && !naming_customMediaTitleFormat.isEmpty()) {
-			Ignore.callVoid(() -> MediaTitleFormats.register("custom", MediaTitleFormat.of(naming_customMediaTitleFormat)));
+		private Language language;
+		private Theme theme;
+		private boolean autoUpdateCheck;
+		private int acceleratedDownload;
+		private int parallelDownloads;
+		private int parallelConversions;
+		private boolean computeStreamSize;
+		/** @since 00.02.08 */
+		private int requestConnectTimeout;
+		/** @since 00.02.08 */
+		private int requestReadTimeout;
+		private boolean checkResourcesIntegrity;
+		private boolean plugins_autoUpdateCheck;
+		/** @since 00.02.05 */
+		private Path history_lastDirectory;
+		/** @since 00.02.05 */
+		private MediaFormat history_lastOpenFormat;
+		/** @since 00.02.05 */
+		private MediaFormat history_lastSaveFormat;
+		/** @since 00.02.05 */
+		private MediaTitleFormat naming_mediaTitleFormat;
+		/** @since 00.02.05 */
+		private String naming_customMediaTitleFormat;
+		/** @since 00.02.07 */
+		private boolean autoEnableClipboardWatcher;
+		/** @since 00.02.09 */
+		private ConversionProvider conversionProvider;
+		/** @since 00.02.09 */
+		private boolean checkMessagesOnStartup;
+		/** @since 00.02.09 */
+		private String reportEmail;
+		/** @since 00.02.09 */
+		private Channel update_channel;
+		/** @since 00.02.09 */
+		private List<String> update_registries;
+		
+		private Built(Path path, SSDCollection data, Map<String, ConfigurationProperty<?>> properties) {
+			super(data, properties);
+			this.path = Objects.requireNonNull(path);
+			this.loadFields();
 		}
 		
-		naming_mediaTitleFormat = Optional.<NamedMediaTitleFormat>ofNullable(typeValue(PROPERTY_NAMING_MEDIA_TITLE_FORMAT))
-				                          .map(NamedMediaTitleFormat::format)
-				                          .orElseGet(MediaTitleFormats::ofDefault);
+		private final void loadFields() {
+			autoUpdateCheck = booleanValue(PROPERTY_AUTO_UPDATE_CHECK);
+			acceleratedDownload = intValue(PROPERTY_ACCELERATED_DOWNLOAD);
+			parallelDownloads = intValue(PROPERTY_PARALLEL_DOWNLOADS);
+			parallelConversions = intValue(PROPERTY_PARALLEL_CONVERSIONS);
+			computeStreamSize = booleanValue(PROPERTY_COMPUTE_STREAM_SIZE);
+			requestConnectTimeout = intValue(PROPERTY_REQUEST_CONNECT_TIMEOUT);
+			requestReadTimeout = intValue(PROPERTY_REQUEST_READ_TIMEOUT);
+			checkResourcesIntegrity = booleanValue(PROPERTY_CHECK_RESOURCES_INTEGRITY);
+			plugins_autoUpdateCheck = booleanValue(PROPERTY_PLUGINS_AUTO_UPDATE_CHECK);
+			language = Optional.ofNullable(ResourceRegistry.language(stringValue(PROPERTY_LANGUAGE)))
+					           .orElseGet(() -> ResourceRegistry.language("english"));
+			theme = Optional.ofNullable(ResourceRegistry.theme(stringValue(PROPERTY_THEME)))
+					        .orElseGet(Theme::ofDefault);
+			history_lastDirectory = Optional.<Path>ofNullable(typeValue(PROPERTY_HISTORY_LAST_DIRECTORY))
+					                        .filter(Files::isDirectory)
+					                        .orElse(null);
+			history_lastOpenFormat = Optional.<MediaFormat>ofNullable(typeValue(PROPERTY_HISTORY_LAST_OPEN_FORMAT))
+					                         .orElse(MediaFormat.UNKNOWN);
+			history_lastSaveFormat = Optional.<MediaFormat>ofNullable(typeValue(PROPERTY_HISTORY_LAST_SAVE_FORMAT))
+					                         .orElse(MediaFormat.UNKNOWN);
+			
+			// Initialize the custom media title format first, so we can register it before getting
+			// the actual media title format that will be used throughout the program.
+			naming_customMediaTitleFormat = Optional.ofNullable(stringValue(PROPERTY_NAMING_CUSTOM_MEDIA_TITLE_FORMAT))
+					                                .map((s) -> Ignore.call(() -> MediaTitleFormat.of(s)) != null ? s : null)
+					                                .orElse(null);
+			
+			// Register the custom media title format, if present
+			if(naming_customMediaTitleFormat != null && !naming_customMediaTitleFormat.isEmpty()) {
+				Ignore.callVoid(() -> MediaTitleFormats.register("custom", MediaTitleFormat.of(naming_customMediaTitleFormat)));
+			}
+			
+			naming_mediaTitleFormat = Optional.<NamedMediaTitleFormat>ofNullable(typeValue(PROPERTY_NAMING_MEDIA_TITLE_FORMAT))
+					                          .map(NamedMediaTitleFormat::format)
+					                          .orElseGet(MediaTitleFormats::ofDefault);
+			
+			autoEnableClipboardWatcher = booleanValue(PROPERTY_AUTO_ENABLE_CLIPBOARD_WATCHER);
+			conversionProvider = Conversions.Providers.ofName(stringValue(PROPERTY_CONVERSION_PROVIDER));
+			checkMessagesOnStartup = booleanValue(PROPERTY_CHECK_MESSAGES_ON_STARTUP);
+			reportEmail = stringValue(PROPERTY_REPORT_EMAIL);
+			update_channel = Channel.valueOf(stringValue(PROPERTY_UPDATE_CHANNEL));
+			update_registries = arrayValue(PROPERTY_UPDATE_REGISTRIES).values().stream()
+				.map(String::valueOf)
+				.collect(Collectors.toList());
+		}
 		
-		autoEnableClipboardWatcher = booleanValue(PROPERTY_AUTO_ENABLE_CLIPBOARD_WATCHER);
-		conversionProvider = Conversions.Providers.ofName(stringValue(PROPERTY_CONVERSION_PROVIDER));
-		checkMessagesOnStartup = booleanValue(PROPERTY_CHECK_MESSAGES_ON_STARTUP);
-		reportEmail = stringValue(PROPERTY_REPORT_EMAIL);
-		update_channel = Channel.valueOf(stringValue(PROPERTY_UPDATE_CHANNEL));
-		update_registries = arrayValue(PROPERTY_UPDATE_REGISTRIES).values().stream()
-			.map(String::valueOf)
-			.collect(Collectors.toList());
-	}
-	
-	/** @since 00.02.07 */
-	@Override
-	public boolean reload() {
-		loadFields();
-		return true;
-	}
-	
-	/** @since 00.02.05 */
-	@Override
-	public Path path() {
-		return path;
-	}
-	
-	@Override
-	public Language language() {
-		return language;
-	}
-	
-	@Override
-	public Theme theme() {
-		return theme;
-	}
-	
-	@Override
-	public boolean isAutoUpdateCheck() {
-		return autoUpdateCheck;
-	}
-	
-	@Override
-	public int acceleratedDownload() {
-		return acceleratedDownload;
-	}
-	
-	@Override
-	public int parallelDownloads() {
-		return parallelDownloads;
-	}
-	
-	@Override
-	public int parallelConversions() {
-		return parallelConversions;
-	}
-	
-	@Override
-	public boolean computeStreamSize() {
-		return computeStreamSize;
-	}
-	
-	/** @since 00.02.08 */
-	@Override
-	public int requestConnectTimeout() {
-		return requestConnectTimeout;
-	}
-	
-	/** @since 00.02.08 */
-	@Override
-	public int requestReadTimeout() {
-		return requestReadTimeout;
-	}
-	
-	@Override
-	public boolean isCheckResourcesIntegrity() {
-		return checkResourcesIntegrity;
-	}
-	
-	@Override
-	public boolean isPluginsAutoUpdateCheck() {
-		return plugins_autoUpdateCheck;
-	}
-	
-	/** @since 00.02.05 */
-	@Override
-	public Path lastDirectory() {
-		return history_lastDirectory;
-	}
-	
-	/** @since 00.02.05 */
-	@Override
-	public MediaFormat lastOpenFormat() {
-		return history_lastOpenFormat;
-	}
-	
-	/** @since 00.02.05 */
-	@Override
-	public MediaFormat lastSaveFormat() {
-		return history_lastSaveFormat;
-	}
-	
-	/** @since 00.02.05 */
-	@Override
-	public MediaTitleFormat mediaTitleFormat() {
-		return naming_mediaTitleFormat;
-	}
-	
-	/** @since 00.02.05 */
-	@Override
-	public String customMediaTitleFormat() {
-		return naming_customMediaTitleFormat;
-	}
-	
-	/** @since 00.02.07 */
-	@Override
-	public boolean autoEnableClipboardWatcher() {
-		return autoEnableClipboardWatcher;
-	}
-	
-	/** @since 00.02.09 */
-	@Override
-	public ConversionProvider conversionProvider() {
-		return conversionProvider;
-	}
-	
-	/** @since 00.02.09 */
-	@Override
-	public boolean checkMessagesOnStartup() {
-		return checkMessagesOnStartup;
-	}
-	
-	/** @since 00.02.09 */
-	@Override
-	public String reportEmail() {
-		return reportEmail;
-	}
-	
-	/** @since 00.02.09 */
-	public Channel updateChannel() {
-		return update_channel;
-	}
-	
-	/** @since 00.02.09 */
-	public List<String> updateRegistries() {
-		return update_registries;
+		/** @since 00.02.07 */
+		@Override
+		public boolean reload() {
+			loadFields();
+			return true;
+		}
+		
+		/** @since 00.02.05 */
+		@Override public Path path() { return path; }
+		@Override public Language language() { return language; }
+		@Override public Theme theme() { return theme; }
+		@Override public boolean isAutoUpdateCheck() { return autoUpdateCheck; }
+		@Override public int acceleratedDownload() { return acceleratedDownload; }
+		@Override public int parallelDownloads() { return parallelDownloads; }
+		@Override public int parallelConversions() { return parallelConversions; }
+		@Override public boolean computeStreamSize() { return computeStreamSize; }
+		/** @since 00.02.08 */
+		@Override public int requestConnectTimeout() { return requestConnectTimeout; }
+		/** @since 00.02.08 */
+		@Override public int requestReadTimeout() { return requestReadTimeout; }
+		@Override public boolean isCheckResourcesIntegrity() { return checkResourcesIntegrity; }
+		@Override public boolean isPluginsAutoUpdateCheck() { return plugins_autoUpdateCheck; }
+		/** @since 00.02.05 */
+		@Override public Path lastDirectory() { return history_lastDirectory; }
+		/** @since 00.02.05 */
+		@Override public MediaFormat lastOpenFormat() { return history_lastOpenFormat; }
+		/** @since 00.02.05 */
+		@Override public MediaFormat lastSaveFormat() { return history_lastSaveFormat; }
+		/** @since 00.02.05 */
+		@Override public MediaTitleFormat mediaTitleFormat() { return naming_mediaTitleFormat; }
+		/** @since 00.02.05 */
+		@Override public String customMediaTitleFormat() { return naming_customMediaTitleFormat; }
+		/** @since 00.02.07 */
+		@Override public boolean autoEnableClipboardWatcher() { return autoEnableClipboardWatcher; }
+		/** @since 00.02.09 */
+		@Override public ConversionProvider conversionProvider() { return conversionProvider; }
+		/** @since 00.02.09 */
+		@Override public boolean checkMessagesOnStartup() { return checkMessagesOnStartup; }
+		/** @since 00.02.09 */
+		@Override public String reportEmail() { return reportEmail; }
+		/** @since 00.02.09 */
+		@Override public Channel updateChannel() { return update_channel; }
+		/** @since 00.02.09 */
+		@Override public List<String> updateRegistries() { return update_registries; }
 	}
 	
 	public static final class Builder extends Configuration.Builder implements ApplicationConfigurationAccessor {
@@ -396,7 +315,7 @@ public class ApplicationConfiguration extends Configuration implements Applicati
 		public Configuration build() {
 			Map<String, ConfigurationProperty<?>> builtProperties = new LinkedHashMap<>();
 			SSDCollection data = data(builtProperties);
-			return new ApplicationConfiguration(path, name, data, builtProperties);
+			return new Built(path, data, builtProperties);
 		}
 		
 		@Override

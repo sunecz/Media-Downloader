@@ -34,7 +34,7 @@ import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.Modality;
 import sune.app.mediadown.MediaDownloader;
-import sune.app.mediadown.configuration.ApplicationConfigurationAccessor;
+import sune.app.mediadown.configuration.ApplicationConfiguration;
 import sune.app.mediadown.configuration.Configuration;
 import sune.app.mediadown.configuration.Configuration.ConfigurationProperty;
 import sune.app.mediadown.configuration.Configuration.ConfigurationPropertyType;
@@ -313,7 +313,7 @@ public class ConfigurationWindow extends DraggableWindow<BorderPane> {
 	
 	/** @since 00.02.07 */
 	private final FormBuilder formBuilder(ConfigurationProperty<?> property) {
-		String group = Optional.ofNullable(property.group()).orElse(ApplicationConfigurationAccessor.GROUP_GENERAL);
+		String group = Optional.ofNullable(property.group()).orElse(ApplicationConfiguration.GROUP_GENERAL);
 		return formBuilders.computeIfAbsent(group, (k) -> new FormBuilder());
 	}
 	

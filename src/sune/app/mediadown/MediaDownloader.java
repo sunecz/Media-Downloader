@@ -24,6 +24,7 @@ import java.util.Base64;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
@@ -123,7 +124,6 @@ import sune.app.mediadown.util.Utils.Ignore;
 import sune.app.mediadown.util.unsafe.IllegalAccessWarnings;
 import sune.app.mediadown.util.unsafe.Reflection;
 import sune.util.load.ModuleUtils;
-import sune.util.ssdf2.SSDAnnotation;
 import sune.util.ssdf2.SSDCollection;
 import sune.util.ssdf2.SSDF;
 import sune.util.ssdf2.SSDNode;
@@ -867,17 +867,17 @@ public final class MediaDownloader {
 			@Override
 			public InitializationState run(Arguments args) {
 				Ignore.callVoid(MediaDownloader::initDefaults, MediaDownloader::error);
-				return new FinalizeConfiguration();
+				return new UpdateResources();
 			}
 			
 			@Override public String getTitle() { return "Initializing defaults..."; }
 		}
 		
-		private static final class FinalizeConfiguration implements InitializationState {
+		private static final class UpdateResources implements InitializationState {
 			
 			@Override
 			public InitializationState run(Arguments args) {
-				finalizeConfiguration();
+				updateResourcesIfVersionChanged();
 				return new CleanUpDeletedPaths();
 			}
 		}
@@ -1009,15 +1009,19 @@ public final class MediaDownloader {
 				});
 				
 				Ignore.callVoid(Plugins::loadAll, MediaDownloader::error);
-				
-				// Run the plugin update triggers here so that the plugins themselves have an opportunity
-				// to register their own plugin update triggers.
-				UpdateTriggers.OfPlugin.run();
-				
-				return new Finalization();
+				return new FinalizeConfiguration();
 			}
 			
 			@Override public String getTitle() { return "Initializing plugins..."; }
+		}
+		
+		private static final class FinalizeConfiguration implements InitializationState {
+			
+			@Override
+			public InitializationState run(Arguments args) {
+				finalizeConfiguration();
+				return new Finalization();
+			}
 		}
 		
 		/** @since 00.02.07 */
@@ -1026,6 +1030,10 @@ public final class MediaDownloader {
 			@Override
 			public InitializationState run(Arguments args) {
 				Set<Configuration> configurations = null;
+				
+				// Run the plugin update triggers here so that the plugins themselves have an opportunity
+				// to register their own plugin update triggers.
+				UpdateTriggers.OfPlugin.run();
 				
 				if(!VERSION.equals(previousVersion)) {
 					UpdateTriggers.OfApplication.run(
@@ -1345,35 +1353,28 @@ public final class MediaDownloader {
 			
 			// Update content of the application configuration
 			try {
-				SSDCollection current = configuration.data();
+				ApplicationConfiguration current = configuration;
+				Configuration.Writer writer = current.writer();
 				
 				// Fix the theme, if needed
-				if(current.getString(ApplicationConfiguration.PROPERTY_THEME, "default")
-						  .equalsIgnoreCase("default"))
-					current.set(ApplicationConfiguration.PROPERTY_THEME, Theme.ofDefault().name());
-				
-				// Remove the annotations at every object
-				for(SSDObject object : current.objectsIterable()) {
-					for(SSDAnnotation annotation : object.getAnnotations()) {
-						object.removeAnnotation(annotation);
-					}
+				String themeName = current.stringValue(ApplicationConfiguration.PROPERTY_THEME);
+				if(themeName == null || themeName.equalsIgnoreCase("default")) {
+					writer.set(ApplicationConfiguration.PROPERTY_THEME, Theme.ofDefault().name());
 				}
 				
 				if(previousVersion.compareTo(Version.of("0.2.7-dev.10")) <= 0) {
 					// Uncheck resources integrity checking
-					current.set(ApplicationConfiguration.PROPERTY_CHECK_RESOURCES_INTEGRITY, false);
+					writer.set(ApplicationConfiguration.PROPERTY_CHECK_RESOURCES_INTEGRITY, false);
 				}
 				
 				if(previousVersion.compareTo(Version.of("0.2.9-dev.1")) >= 0
 						&& previousVersion.compareTo(Version.of("0.2.9")) <= 0) {
 					// Set DEV channel as the update channel for old pre-release versions
-					configuration.configuration().writer()
-						.set(ApplicationConfiguration.PROPERTY_UPDATE_CHANNEL, Channel.DEV.name());
-					configuration.reload();
+					writer.set(ApplicationConfiguration.PROPERTY_UPDATE_CHANNEL, Channel.DEV.name());
 				}
 				
-				// Save the updated configuration
-				NIO.save(configPath, current.toString());
+				// Raw save, as plugin-registered types are not known yet. Persisted now since this step is not repeated.
+				writer.save(configPath);
 			} catch(IOException ex) {
 				error(ex);
 			}
@@ -1586,15 +1587,19 @@ public final class MediaDownloader {
 		ResourcesUpdater.clean(previousVersion);
 	}
 	
+	/** @since 00.02.09 */
 	private static final void finalizeConfiguration() {
 		configuration.build();
-		
+	
 		// Save the configuration
 		Ignore.callVoid(
-			() -> configuration.configuration().writer().save(Common.configurationPath()),
+			() -> configuration.writer().save(Common.configurationPath()),
 			MediaDownloader::error
 		);
-		
+	}
+
+	/** @since 00.02.09 */
+	private static final void updateResourcesIfVersionChanged() {
 		if(!VERSION.equals(previousVersion)) {
 			// Automatically (i.e. without a prompt) update the resources directory
 			updateResourcesDirectory(previousVersion, false);
@@ -1618,7 +1623,7 @@ public final class MediaDownloader {
 				boolean currentValue = configuration.computeStreamSize();
 				
 				if(currentValue == oldDefaultValue) {
-					property.withValue(newDefaultValue);
+					configuration.writer().set(ApplicationConfiguration.PROPERTY_COMPUTE_STREAM_SIZE, newDefaultValue);
 				}
 			}
 		);
@@ -2096,12 +2101,12 @@ public final class MediaDownloader {
 		// <---- Configuration window
 		// Ensure that main groups are in a specific order
 		predefineGroups(
-			ApplicationConfigurationAccessor.GROUP_GENERAL,
-			ApplicationConfigurationAccessor.GROUP_UPDATE,
-			ApplicationConfigurationAccessor.GROUP_DOWNLOAD,
-			ApplicationConfigurationAccessor.GROUP_CONVERSION,
-			ApplicationConfigurationAccessor.GROUP_NAMING,
-			ApplicationConfigurationAccessor.GROUP_PLUGINS
+			ApplicationConfiguration.GROUP_GENERAL,
+			ApplicationConfiguration.GROUP_UPDATE,
+			ApplicationConfiguration.GROUP_DOWNLOAD,
+			ApplicationConfiguration.GROUP_CONVERSION,
+			ApplicationConfiguration.GROUP_NAMING,
+			ApplicationConfiguration.GROUP_PLUGINS
 		);
 		// Built-in form fields
 		registerFormField(isOfTypeClass(Password.class, PasswordField::new));
@@ -2109,12 +2114,12 @@ public final class MediaDownloader {
 		registerFormField(isOfTypeClass(Theme.class, SelectThemeField::new));
 		registerFormField(isOfEnumClass(Channel.class, Channel::values,
 			ValueTransformer.of(Channel::valueOf, Enum::name, localValueTranslator(
-				ApplicationConfigurationAccessor.PROPERTY_UPDATE_CHANNEL, Enum::name
+				ApplicationConfiguration.PROPERTY_UPDATE_CHANNEL, Enum::name
 			))
 		));
 		registerFormField(isOfTypeClass(NamedMediaTitleFormat.class, SelectMediaTitleFormatField::new));
 		registerFormField(isOfName(
-			ApplicationConfigurationAccessor.PROPERTY_NAMING_CUSTOM_MEDIA_TITLE_FORMAT,
+			ApplicationConfiguration.PROPERTY_NAMING_CUSTOM_MEDIA_TITLE_FORMAT,
 			TextFieldMediaTitleFormat::new
 		));
 		registerFormField(isOfTypeClass(ConversionProvider.class, typeFormFieldSupplier(
@@ -2122,7 +2127,7 @@ public final class MediaDownloader {
 			ValueTransformer.of(
 				Conversions.Providers::ofName, ConversionProvider::name,
 				localValueTranslator(
-					ApplicationConfigurationAccessor.PROPERTY_CONVERSION_PROVIDER,
+					ApplicationConfiguration.PROPERTY_CONVERSION_PROVIDER,
 					ConversionProvider::name
 				)
 			)
@@ -2397,7 +2402,7 @@ public final class MediaDownloader {
 	}
 	
 	public static final ApplicationConfiguration configuration() {
-		return configuration.configuration();
+		return configuration;
 	}
 	
 	public static final Language language() {
@@ -2471,26 +2476,43 @@ public final class MediaDownloader {
 	}
 	
 	/** @since 00.02.04 */
-	private static final class ApplicationConfigurationWrapper implements ApplicationConfigurationAccessor {
+	private static final class ApplicationConfigurationWrapper extends ApplicationConfiguration {
 		
+		private final ApplicationConfiguration.Builder builder;
+		private final Configuration.Writer writer;
 		private ApplicationConfiguration configuration;
-		private ApplicationConfiguration.Builder builder;
 		private SSDCollection data;
 		
 		public ApplicationConfigurationWrapper(Path path) {
+			// The properties map is shared and refilled by this wrapper
+			super(SSDCollection.empty(), new LinkedHashMap<>());
 			builder = ApplicationConfiguration.builder(path);
+			writer = new WrapperWriter();
 		}
 		
 		private final ApplicationConfigurationAccessor accessor() {
 			return configuration != null ? configuration : builder;
 		}
 		
+		/** Raw builder values before the build, built properties after. */
+		private final void refreshProperties() {
+			properties.clear();
+		
+			if(configuration != null) {
+				properties.putAll(configuration.properties());
+			} else {
+				builder.rawData(properties);
+			}
+		}
+		
 		public final void loadData(SSDCollection data) {
 			builder.loadData(data != null ? this.data = data : this.data);
+			refreshProperties();
 		}
 		
 		public final void build() {
 			configuration = (ApplicationConfiguration) builder.build();
+			refreshProperties();
 		}
 		
 		@Override public Language language() { return accessor().language(); }
@@ -2534,6 +2556,35 @@ public final class MediaDownloader {
 		/** @since 00.02.07 */
 		@Override public Path path() { return accessor().path(); }
 		
-		public ApplicationConfiguration configuration() { return configuration; }
+		@Override public Configuration.Writer writer() { return writer; }
+		
+		/** Writes to the builder before the build, to the built configuration after. */
+		private final class WrapperWriter extends Configuration.Writer {
+			
+			private WrapperWriter() {
+				super(SSDCollection.empty(), new LinkedHashMap<>());
+			}
+			
+			private final Configuration.Writer delegate() {
+				return configuration != null ? configuration.writer() : builder.writer();
+			}
+			
+			@Override
+			public Configuration.Writer set(String name, Object value) {
+				delegate().set(name, value);
+				
+				if(configuration == null) {
+					refreshProperties();
+				}
+				
+				return this;
+			}
+			
+			@Override
+			public Configuration.Writer save(Path destination) throws IOException {
+				delegate().save(destination);
+				return this;
+			}
+		}
 	}
 }

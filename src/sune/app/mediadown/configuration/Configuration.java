@@ -6,6 +6,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
@@ -425,7 +426,18 @@ public class Configuration implements ConfigurationAccessor {
 			public abstract V value();
 			public abstract BuilderBase<V, T> loadData(SSDNode node);
 			public abstract T build();
-			
+
+			/** @since 00.02.09 */
+			public abstract BuilderBase<V, T> withValue(V value);
+
+			/**
+			 * Like {@link #build()}, but does not check the value against the allowed ones.
+			 * @since 00.02.09
+			 */
+			public T buildRaw() {
+				return build();
+			}
+
 			public String name() {
 				return name;
 			}
@@ -468,7 +480,8 @@ public class Configuration implements ConfigurationAccessor {
 				return useValue ? value : defaultValue;
 			}
 			
-			protected Builder<V, T> withValue(V value) {
+			@Override
+			public Builder<V, T> withValue(V value) {
 				this.value = value;
 				this.useValue = true;
 				return this;
@@ -931,6 +944,19 @@ public class Configuration implements ConfigurationAccessor {
 									factory, transformer, inverseTransformer, group, order)
 							: new NullTypeConfigurationProperty<>(name, typeClass, isHidden, group, order);
 			}
+
+			/** @since 00.02.09 */
+			@Override
+			public TypeConfigurationPropertyBase<T> buildRaw() {
+				String transformedValue = value();
+	
+				if(rawValueTransformer != null) {
+					transformedValue = rawValueTransformer.apply(transformedValue);
+				}
+	
+				return new TypeConfigurationProperty<T>(name, typeClass, transformedValue, isHidden,
+						factory, transformer, inverseTransformer, group, order);
+			}
 		}
 	}
 	
@@ -1014,6 +1040,22 @@ public class Configuration implements ConfigurationAccessor {
 			public Map<String, Object> value() {
 				return useValue ? value : defaultValue;
 			}
+
+			/** @since 00.02.09 */
+			@Override
+			public Builder<T> withValue(Map<String, Object> value) {
+				Objects.requireNonNull(value);
+	
+				if(value != this.value) {
+					Map<String, Object> copy = new LinkedHashMap<>(value);
+					this.value.clear();
+					this.value.putAll(copy);
+				}
+	
+				// Explicit value, even if empty
+				this.useValue = true;
+				return this;
+			}
 			
 			/** @since 00.02.07 */
 			@Override
@@ -1087,6 +1129,21 @@ public class Configuration implements ConfigurationAccessor {
 				return (Builder) super.inGroup(group);
 			}
 			
+			/** @since 00.02.09 */
+			@Override
+			public Builder withValue(Map<String, Object> value) {
+				Objects.requireNonNull(value);
+
+				// Reindex from 0
+				List<Object> values = new ArrayList<>(value.values());
+				valueArray.clear();
+				values.forEach(valueArray::add);
+
+				// Explicit value, even if empty
+				useValue = true;
+				return this;
+			}
+
 			/** @since 00.02.07 */
 			public final Builder addValue(Object value) {
 				valueArray.add(value);
@@ -1178,6 +1235,12 @@ public class Configuration implements ConfigurationAccessor {
 				public void remove(int index) {
 					map.remove(index(index));
 					reindex(index);
+				}
+
+				/** @since 00.02.09 */
+				public void clear() {
+					map.clear();
+					nextId = 0;
 				}
 				
 				public boolean isEmpty() {
@@ -1405,6 +1468,8 @@ public class Configuration implements ConfigurationAccessor {
 		protected final Map<String, ConfigurationProperty.BuilderBase<?, ?>> properties = new LinkedHashMap<>();
 		protected Accessor accessor;
 		/** @since 00.02.09 */
+		protected Writer writer;
+		/** @since 00.02.09 */
 		protected boolean dataLoaded;
 		
 		protected Builder(String name) {
@@ -1485,9 +1550,22 @@ public class Configuration implements ConfigurationAccessor {
 		}
 		
 		public SSDCollection data(Map<String, ConfigurationProperty<?>> builtProperties) {
+			return data(builtProperties, false);
+		}
+		
+		/**
+		 * Like {@link #data(Map)}, but does not check values against the allowed ones.
+		 * @since 00.02.09
+		 */
+		public SSDCollection rawData(Map<String, ConfigurationProperty<?>> builtProperties) {
+			return data(builtProperties, true);
+		}
+		
+		private SSDCollection data(Map<String, ConfigurationProperty<?>> builtProperties, boolean raw) {
 			SSDCollection data = Helper.newRootCollection(false);
 			for(ConfigurationProperty.BuilderBase<?, ?> property : properties.values()) {
-				SSDNode node = property.build().toNode(builtProperties);
+				ConfigurationProperty<?> built = raw ? property.buildRaw() : property.build();
+				SSDNode node = built.toNode(builtProperties);
 				ensureDataParents(data, property.name());
 				// Unfortunatelly, there is no set(String, SSDNode) method
 				if(node.isObject()) data.set(property.name(), (SSDObject)     node);
@@ -1509,6 +1587,48 @@ public class Configuration implements ConfigurationAccessor {
 		
 		public Accessor accessor() {
 			return accessor == null ? (accessor = new Accessor()) : accessor;
+		}
+		
+		/**
+		 * Writer for the properties of this builder, i.e. usable before the build. Saves raw values.
+		 * @since 00.02.09
+		 */
+		public Writer writer() {
+			return writer == null ? (writer = new BuilderWriter()) : writer;
+		}
+
+		/** @since 00.02.09 */
+		private static final <V> void setBuilderValue(ConfigurationProperty.BuilderBase<V, ?> builder, Object value) {
+			builder.withValue(Utils.cast(value));
+		}
+		
+		/** @since 00.02.09 */
+		private final class BuilderWriter extends Writer {
+			
+			private BuilderWriter() {
+				super(SSDCollection.empty(), new LinkedHashMap<>());
+			}
+			
+			@Override
+			public Writer set(String name, Object value) {
+				ConfigurationProperty.BuilderBase<?, ?> property = properties.get(name);
+				
+				if(property != null) {
+					Object checked = Writer.checkValue(value);
+					
+					if(Writer.checkValueAgainstType(property.type(), checked)) {
+						setBuilderValue(property, checked);
+					}
+				}
+				
+				return this;
+			}
+			
+			@Override
+			public Writer save(Path destination) throws IOException {
+				NIO.save(destination, rawData(null).toString());
+				return this;
+			}
 		}
 		
 		/** @since 00.02.09 */
@@ -1613,8 +1733,6 @@ public class Configuration implements ConfigurationAccessor {
 	/** @since 00.02.05 */
 	public static class Writer {
 		
-		
-		
 		protected final SSDCollection refData;
 		protected final Map<String, ConfigurationProperty<?>> refProperties;
 		
@@ -1638,7 +1756,12 @@ public class Configuration implements ConfigurationAccessor {
 		
 		/** @since 00.02.09 */
 		private static final boolean checkValueAgainstProperty(ConfigurationProperty<?> property, Object value) {
-			switch(property.type()) {
+			return checkValueAgainstType(property.type(), value);
+		}
+		
+		/** @since 00.02.09 */
+		private static final boolean checkValueAgainstType(ConfigurationPropertyType type, Object value) {
+			switch(type) {
 				case NULL: return value == null;
 				case BOOLEAN: return value instanceof Boolean;
 				case INTEGER: return value instanceof Integer || value instanceof Long;
@@ -1714,7 +1837,7 @@ public class Configuration implements ConfigurationAccessor {
 			Helper.setData(data, name, ssdType(value), value);
 		}
 		
-		public final Writer set(String name, Object value) {
+		public Writer set(String name, Object value) {
 			ConfigurationProperty<?> existing;
 			if((existing = refProperties.get(name)) != null) {
 				// First, check whether the value is of a supported/compatible type,
@@ -1731,7 +1854,7 @@ public class Configuration implements ConfigurationAccessor {
 			return this;
 		}
 		
-		public final Writer save(Path destination) throws IOException {
+		public Writer save(Path destination) throws IOException {
 			NIO.save(destination, refData.toString());
 			return this;
 		}
