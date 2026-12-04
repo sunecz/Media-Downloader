@@ -42,7 +42,7 @@ public final class FFmpegConverter implements Converter {
 	private final TrackerManager trackerManager;
 	
 	private ReadOnlyProcess process;
-	private ConversionTracker tracker;
+	private ConversionTracker.OfTime tracker;
 	private FFmpeg.Command command;
 	
 	private Exception exception;
@@ -135,7 +135,7 @@ public final class FFmpegConverter implements Converter {
 		FFmpeg.Command altered = alterOutputs(command);
 		boolean isMerge = altered.outputs().stream().allMatch((o) -> o.options().contains(Options.codecCopy()));
 		
-		tracker = new ConversionTracker(duration, isMerge);
+		tracker = new ConversionTracker.OfTime(duration, isMerge);
 		trackerManager.tracker(tracker);
 		
 		for(Output output : command.outputs()) {

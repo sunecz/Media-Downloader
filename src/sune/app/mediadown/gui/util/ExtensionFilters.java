@@ -7,7 +7,6 @@ import java.util.stream.Stream;
 
 import javafx.stage.FileChooser.ExtensionFilter;
 import sune.app.mediadown.MediaDownloader;
-import sune.app.mediadown.conversion.ConversionFormat;
 import sune.app.mediadown.media.MediaFormat;
 import sune.app.mediadown.media.MediaType;
 import sune.app.mediadown.util.ComparatorCombiner;
@@ -34,14 +33,6 @@ public final class ExtensionFilters {
 	private ExtensionFilters() {
 	}
 	
-	/** @since 00.02.09 */
-	private static final MediaFormat[] supportedOutputFormats() {
-		return MediaDownloader.configuration().conversionProvider().formats().stream()
-					.map(ConversionFormat::format)
-					.filter(MediaFormat::isOutputFormat)
-					.toArray(MediaFormat[]::new);
-	}
-	
 	private static final String[] fixExtensions(List<String> extensions) {
 		return extensions.stream().map((extension) -> {
 			return (!extension.startsWith("*")
@@ -65,7 +56,7 @@ public final class ExtensionFilters {
 	
 	public static final ExtensionFilter[] outputMediaFormats() {
 		if(outputMediaFormats == null) {
-			MediaFormat[] ref = supportedOutputFormats();
+			MediaFormat[] ref = MediaDownloader.configuration().conversionProvider().outputFormats();
 			
 			outputMediaFormats = Stream.of(ref)
 				.sorted(comparatorSupplier.apply(ref, MediaType.values()))

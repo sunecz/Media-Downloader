@@ -941,8 +941,8 @@ public class PipelineTableView extends TableView<PipelineInfo> {
 			public void update(PipelineInfo info) {
 				info.progress(tracker.progress());
 				info.state(tracker.state());
-				info.current(Utils.OfFormat.time(tracker.currentTime(), TimeUnit.SECONDS, false));
-				info.total(Utils.OfFormat.time(tracker.totalTime(), TimeUnit.SECONDS, false));
+				info.current(tracker.current());
+				info.total(tracker.total());
 				info.speed(null);
 				info.timeLeft(null);
 				info.information(text);

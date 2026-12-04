@@ -149,7 +149,7 @@ public class DownloadConfigurationWindow extends DraggableWindow<BorderPane> {
 		
 		MediaFormat outputFormat;
 		if((outputFormat = featureResult(Feature.OUTPUT_FORMAT)) == null) {
-			outputFormat = MediaFormat.outputFormats()[0];
+			outputFormat = MediaDownloader.configuration().conversionProvider().outputFormats()[0];
 		}
 		
 		result = new DownloadConfiguration(mediaFilter.build(), outputFormat, subtitlesLanguages);
@@ -493,7 +493,7 @@ public class DownloadConfigurationWindow extends DraggableWindow<BorderPane> {
 				Label lblOutputFormat = new Label(translation.getSingle("label.output_format"));
 				ComboBox<MediaFormat> cmbOutputFormat = new ComboBox<>();
 				
-				cmbOutputFormat.getItems().setAll(MediaFormat.outputFormats());
+				cmbOutputFormat.getItems().setAll(MediaDownloader.configuration().conversionProvider().outputFormats());
 				cmbOutputFormat.getSelectionModel().selectedItemProperty().addListener((o, ov, format) -> {
 					window.featureResult(this, format);
 				});

@@ -106,6 +106,7 @@ import sune.app.mediadown.update.ArtifactDownloader;
 import sune.app.mediadown.update.Artifacts;
 import sune.app.mediadown.update.Channel;
 import sune.app.mediadown.update.ComponentRegistry;
+import sune.app.mediadown.update.ComponentRequirements;
 import sune.app.mediadown.update.Manifest;
 import sune.app.mediadown.update.PathTranslatingArtifactDownloader;
 import sune.app.mediadown.update.PathTranslator;
@@ -189,6 +190,17 @@ public final class MediaDownloader {
 					? List.of("http://127.0.0.1:8000/artifacts?%{args}s")
 					: List.of("https://cr.md.sune.app/v1/artifacts?%{args}s")
 			);
+		}
+		
+		/** @since 00.02.09 */
+		public static final ComponentRequirements componentRequirements() {
+			// The mkvmerge provider name is also the Component Registry component of its binary
+			String mkvmerge = "mkvmerge";
+			
+			return new ComponentRequirements()
+				.optional(mkvmerge, () -> mkvmerge.equals(
+					configuration.stringValue(ApplicationConfiguration.PROPERTY_CONVERSION_PROVIDER)
+				));
 		}
 		
 		public static final Set<String> defaultSkipComponents() {
@@ -514,6 +526,7 @@ public final class MediaDownloader {
 				}
 				
 				Set<String> skipComponents = Common.defaultSkipComponents();
+				skipComponents.addAll(Common.componentRequirements().skipped());
 				Path root = Common.rootPath();
 				Artifacts.Builder builder = Artifacts.builderOf(root, channel);
 				Path manifestPath = Common.manifestPath();
@@ -2096,6 +2109,7 @@ public final class MediaDownloader {
 	private static final void initDefaults() throws ClassNotFoundException {
 		// <---- Conversion providers
 		Conversions.Providers.register("sune.app.mediadown.ffmpeg.FFmpeg$Provider");
+		Conversions.Providers.register("sune.app.mediadown.mkvmerge.MkvMerge$Provider");
 		// Conversion providers ---->
 		
 		// <---- Configuration window

@@ -19,4 +19,12 @@ public interface ConversionProvider {
 	
 	List<ConversionFormat> formats();
 	String name();
+	
+	/** @since 00.02.09 */
+	default MediaFormat[] outputFormats() {
+		return formats().stream()
+					.map(ConversionFormat::format)
+					.filter(MediaFormat::isOutputFormat)
+					.toArray(MediaFormat[]::new);
+	}
 }
