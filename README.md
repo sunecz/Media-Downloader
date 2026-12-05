@@ -45,3 +45,6 @@ To specify a target, run `ant TARGET`, where `TARGET` is any of the target names
 - Default plugins: https://github.com/sunecz/Media-Downloader-Default-Plugins
 - DRM plugin: https://github.com/sunecz/Media-Downloader-DRM-Plugin
 - Launcher: https://github.com/sunecz/Media-Downloader-Launcher
+- Component registry: https://github.com/sunecz/Media-Downloader-Component-Registry
+- Data indexer: https://github.com/sunecz/Media-Downloader-Index
+- Data indexer API: https://github.com/sunecz/Media-Downloader-Index-API
