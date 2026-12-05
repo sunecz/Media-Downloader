@@ -168,9 +168,10 @@ public final class Web {
 	private static final class Client {
 		
 		private final Map<Key, HttpClient> clients = new ConcurrentHashMap<>();
+		private final Map<Transport.ProxyConfiguration, Key[]> keys = new ConcurrentHashMap<>();
 		
 		public HttpClient httpClientFor(Request request) {
-			return clients.computeIfAbsent(Key.of(request), Key::createClient);
+			return clients.computeIfAbsent(Key.of(request, keys), Key::createClient);
 		}
 		
 		public HttpClient defaultHttpClientFor(Request request) {
@@ -179,6 +180,7 @@ public final class Web {
 		
 		public void close() {
 			clients.clear();
+			keys.clear();
 		}
 		
 		private static final class Key {
@@ -209,7 +211,7 @@ public final class Web {
 				this.clientBuilder = createClientBuilder();
 			}
 			
-			static Key of(Request request) {
+			static Key of(Request request, Map<Transport.ProxyConfiguration, Key[]> cache) {
 				Redirect redirect = request.followRedirects();
 				Transport.ProxyConfiguration proxyConfiguration
 					= Transport.ProxyManager.provider().router().route(request);
@@ -218,7 +220,20 @@ public final class Web {
 					return RedirectOnly.of(redirect); // Optimization
 				}
 				
-				return new Key(redirect, proxyConfiguration);
+				Key[] keys = cache.computeIfAbsent(
+					proxyConfiguration,
+					(c) -> new Key[Redirect.values().length]
+				);
+				
+				int index = redirect.ordinal();
+				Key key = keys[index];
+				
+				// Racing threads may both create the key. That is fine, keys are immutable and equal.
+				if(key == null) {
+					keys[index] = key = new Key(redirect, proxyConfiguration);
+				}
+				
+				return key;
 			}
 			
 			private final HttpClient.Builder createClientBuilder() {
