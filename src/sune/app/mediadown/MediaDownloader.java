@@ -45,19 +45,27 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import javafx.scene.image.Image;
+import sune.app.mediadown.authentication.CredentialsManager;
+import sune.app.mediadown.authentication.UsernameCredentials;
 import sune.app.mediadown.concurrent.Threads;
 import sune.app.mediadown.configuration.ApplicationConfiguration;
 import sune.app.mediadown.configuration.ApplicationConfigurationAccessor;
 import sune.app.mediadown.configuration.Configuration;
 import sune.app.mediadown.conversion.ConversionProvider;
 import sune.app.mediadown.conversion.Conversions;
+import sune.app.mediadown.entity.ProxyProvider;
+import sune.app.mediadown.entity.ProxyProvider.Factory;
 import sune.app.mediadown.event.DownloadEvent;
 import sune.app.mediadown.event.LibraryEvent;
 import sune.app.mediadown.event.PluginLoaderEvent;
 import sune.app.mediadown.event.tracker.TrackerManager;
 import sune.app.mediadown.exception.TranslatableException;
 import sune.app.mediadown.gui.Dialog;
+import sune.app.mediadown.gui.GUI.CredentialsRegistry;
+import sune.app.mediadown.gui.GUI.CredentialsRegistry.CredentialsEntry;
 import sune.app.mediadown.gui.Window;
+import sune.app.mediadown.gui.configuration.ProxyProviderFormFieldSupplier;
+import sune.app.mediadown.gui.configuration.ProxyProviderGUIRegistry;
 import sune.app.mediadown.gui.form.field.PasswordField;
 import sune.app.mediadown.gui.form.field.SelectLanguageField;
 import sune.app.mediadown.gui.form.field.SelectMediaTitleFormatField;
@@ -87,6 +95,8 @@ import sune.app.mediadown.logging.Log;
 import sune.app.mediadown.media.MediaFormat;
 import sune.app.mediadown.media.MediaTitleFormat;
 import sune.app.mediadown.media.MediaTitleFormats.NamedMediaTitleFormat;
+import sune.app.mediadown.net.Transport;
+import sune.app.mediadown.net.Transport.ProxyManager;
 import sune.app.mediadown.net.Web;
 import sune.app.mediadown.plugin.PluginConfiguration;
 import sune.app.mediadown.plugin.PluginFile;
@@ -344,6 +354,16 @@ public final class MediaDownloader {
 				disableIllegalAccessWarnings();
 				initAutoDispose();
 				initInternalProtocol();
+				return new InitializeDefaults();
+			}
+		}
+		
+		/** @since 00.02.09 */
+		private static final class InitializeDefaults implements InitializationState {
+			
+			@Override
+			public InitializationState run(Arguments args) {
+				Ignore.callVoid(MediaDownloader::initDefaults, MediaDownloader::error);
 				return new ShowStartupWindow();
 			}
 		}
@@ -365,6 +385,7 @@ public final class MediaDownloader {
 			@Override
 			public InitializationState run(Arguments args) {
 				initConfiguration();
+				initTransport();
 				return new UpdateJRE();
 			}
 			
@@ -868,22 +889,10 @@ public final class MediaDownloader {
 			public InitializationState run(Arguments args) {
 				checkExternalResources();
 				addAutomaticLanguage();
-				return new InitializeDefaults();
-			}
-			
-			@Override public String getTitle() { return "Checking external resources..."; }
-		}
-		
-		/** @since 00.02.09 */
-		private static final class InitializeDefaults implements InitializationState {
-			
-			@Override
-			public InitializationState run(Arguments args) {
-				Ignore.callVoid(MediaDownloader::initDefaults, MediaDownloader::error);
 				return new UpdateResources();
 			}
 			
-			@Override public String getTitle() { return "Initializing defaults..."; }
+			@Override public String getTitle() { return "Checking external resources..."; }
 		}
 		
 		private static final class UpdateResources implements InitializationState {
@@ -949,6 +958,16 @@ public final class MediaDownloader {
 					error(ex);
 				}
 				
+				return new InitializeGUIDefaults();
+			}
+		}
+		
+		/** @since 00.02.09 */
+		private static final class InitializeGUIDefaults implements InitializationState {
+			
+			@Override
+			public InitializationState run(Arguments args) {
+				Ignore.callVoid(MediaDownloader::initGUIDefaults, MediaDownloader::error);
 				return new RegisterWindows();
 			}
 		}
@@ -1329,6 +1348,7 @@ public final class MediaDownloader {
 		// Set configuration-dependant values early
 		Web.defaultConnectTimeout(Duration.ofMillis(configuration.requestConnectTimeout()));
 		Web.defaultReadTimeout(Duration.ofMillis(configuration.requestReadTimeout()));
+		Web.fallbackToDefaultClient(configuration.proxyAllowFallback());
 	}
 	
 	/** @since 00.02.09 */
@@ -1918,6 +1938,7 @@ public final class MediaDownloader {
 			addIcon("automatic.png", false);
 			addIcon("show.png", false);
 			addIcon("hide.png", false);
+			addIcon("credentials.png", false);
 		}
 		
 		private static final <T> List<String> extract(ResourceNamedRegistry<T> registry, String prefix, String suffix,
@@ -2112,6 +2133,42 @@ public final class MediaDownloader {
 		Conversions.Providers.register("sune.app.mediadown.mkvmerge.MkvMerge$Provider");
 		// Conversion providers ---->
 		
+		// <---- Credentials
+		try {
+			CredentialsManager credentialsManager = CredentialsManager.instance();
+			String proxyCredentialsName = "proxy/default";
+			
+			if(!credentialsManager.has(proxyCredentialsName)) {
+				try(UsernameCredentials defaultCredentials = new UsernameCredentials()) {
+					credentialsManager.set(proxyCredentialsName, defaultCredentials);
+				}
+			}
+		} catch(IOException ex) {
+			error(ex);
+		}
+		// Credentials ---->
+		
+		// <---- Proxy providers
+		ProxyManager.register("sune.app.mediadown.builtin.NoneProxyProvider$Factory");
+		ProxyManager.register("sune.app.mediadown.builtin.GlobalProxyProvider$Factory");
+		ProxyManager.register("sune.app.mediadown.builtin.InternalProxyProvider$Factory");
+		// Proxy providers ---->
+	}
+	
+	/** @since 00.02.09 */
+	private static final void initGUIDefaults() throws ClassNotFoundException {
+		// <---- Credentials GUI
+		CredentialsRegistry.registerEntry(CredentialsEntry.of(
+			"proxy/default",
+			translation().getSingle("credentials.entry.proxy_default.title"),
+			() -> ICON
+		));
+		// Credentials GUI ---->
+		
+		// <---- Proxy GUI providers
+		ProxyProviderGUIRegistry.register("sune.app.mediadown.gui.builtin.GlobalProxyProviderGUI$Factory");
+		// Proxy GUI providers ---->
+		
 		// <---- Configuration window
 		// Ensure that main groups are in a specific order
 		predefineGroups(
@@ -2146,7 +2203,14 @@ public final class MediaDownloader {
 				)
 			)
 		)));
-		// Configuration ---->
+		registerFormField(isOfTypeClass(ProxyProvider.Factory.class, new ProxyProviderFormFieldSupplier()));
+		// Configuration window ---->
+	}
+	
+	/** @since 00.02.09 */
+	private static final void initTransport() {
+		SSDCollection data = configuration.data().getCollection("proxy.providerFactory");
+		Transport.ProxyManager.initialize(data);
 	}
 	
 	private static final class GUI {
@@ -2450,7 +2514,6 @@ public final class MediaDownloader {
 		Ignore.callVoid(Plugins::dispose, MediaDownloader::error);
 		Ignore.callVoid(Disposables::dispose, MediaDownloader::error);
 		Ignore.callVoid(Threads::destroy, MediaDownloader::error);
-		Ignore.callVoid(Web::clear, MediaDownloader::error);
 	}
 	
 	// https://stackoverflow.com/questions/4159802/how-can-i-restart-a-java-application
@@ -2564,6 +2627,10 @@ public final class MediaDownloader {
 		@Override public Channel updateChannel() { return accessor().updateChannel(); }
 		/** @since 00.02.09 */
 		@Override public List<String> updateRegistries() { return accessor().updateRegistries(); }
+		/** @since 00.02.09 */
+		@Override public Factory proxyProviderFactory() { return accessor().proxyProviderFactory(); }
+		/** @since 00.02.09 */
+		@Override public boolean proxyAllowFallback() { return accessor().proxyAllowFallback(); }
 		@Override public SSDCollection data() { return accessor().data(); }
 		/** @since 00.02.07 */
 		@Override public boolean reload() { return accessor().reload(); }

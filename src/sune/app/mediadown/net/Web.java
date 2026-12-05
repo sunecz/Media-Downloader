@@ -2,10 +2,12 @@ package sune.app.mediadown.net;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.Authenticator;
 import java.net.CookieManager;
 import java.net.CookiePolicy;
 import java.net.CookieStore;
 import java.net.HttpCookie;
+import java.net.ProxySelector;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -33,6 +35,7 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -47,8 +50,8 @@ import java.util.regex.Matcher;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import sune.app.mediadown.Disposables;
 import sune.app.mediadown.Shared;
-import sune.app.mediadown.concurrent.VarLoader;
 import sune.app.mediadown.util.L10N;
 import sune.app.mediadown.util.Opt;
 import sune.app.mediadown.util.Range;
@@ -69,15 +72,10 @@ public final class Web {
 	/** @since 00.02.09 */
 	private static final Version DEFAULT_HTTP_VERSION = Version.HTTP_2;
 	
-	private static Duration defaultConnectTimeout = Duration.ofMillis(5000);
-	private static Duration defaultReadTimeout = Duration.ofMillis(20000);
-	
-	private static final VarLoader<HttpClient> httpClientWithRedirect = VarLoader.of(Web::newDefaultHttpClientWithRedirect);
-	private static final VarLoader<HttpClient> httpClientNoRedirect = VarLoader.of(Web::newDefaultHttpClientNoRedirect);
-	private static final VarLoader<CookieManager> cookieManager = VarLoader.of(Web::newCookieManager);
-	private static final VarLoader<HttpRequest.Builder> httpRequestBuilder = VarLoader.of(Web::newHttpRequestBuilder);
-	
-	private static final AtomicInteger clientId = new AtomicInteger();
+	private static volatile Duration defaultConnectTimeout = Duration.ofMillis(5000);
+	private static volatile Duration defaultReadTimeout = Duration.ofMillis(20000);
+	/** @since 00.02.09 */
+	private static volatile boolean fallbackToDefaultClient = true;
 	
 	/** @since 00.02.09 */
 	public static final long UNKNOWN_SIZE = -1L;
@@ -88,43 +86,204 @@ public final class Web {
 		// See: https://bugs.openjdk.org/browse/JDK-8297030
 		System.setProperty("jdk.httpclient.keepalive.timeout", "30");
 		System.setProperty("jdk.httpclient.keepalive.timeout.h2", "30");
+		// The JDK disables Basic auth for HTTP CONNECT tunneling by default (CVE-2016-5597).
+		// We only ever use it over a TLS connection we've already established to the proxy
+		// ourselves, so there's no cleartext exposure happening here.
+		System.setProperty("jdk.http.auth.tunneling.disabledSchemes", "");
 	}
 	
 	// Forbid anyone to create an instance of this class
 	private Web() {
 	}
 	
-	private static final ExecutorService newExecutor() {
-		// Must create the new executor with a custom thread factory so that
-		// the threads are closed properly.
-		return Executors.newCachedThreadPool(new WebThreadFactory(clientId.getAndIncrement()));
+	/** @since 00.02.09 */
+	private static final class Holder {
+		
+		static final class OfExecutor {
+			
+			static final ExecutorService INSTANCE = create();
+			
+			private static final ExecutorService create() {
+				ExecutorService executor = Executors.newCachedThreadPool(new ExecutorThreadFactory());
+				Disposables.add(executor::shutdownNow);
+				return executor;
+			}
+			
+			private static final class ExecutorThreadFactory implements ThreadFactory {
+				
+				private final String namePrefix = "Web.Client.Thread-";
+				private final AtomicInteger nextId = new AtomicInteger();
+				
+				@Override
+				public Thread newThread(Runnable r) {
+					String name = namePrefix + nextId.getAndIncrement();
+					Thread thread = new Thread(null, r, name, 0, false);
+					thread.setDaemon(true);
+					return thread;
+				}
+			}
+		}
+		
+		static final class OfClient {
+			
+			static final Client INSTANCE = create();
+			
+			private static final Client create() {
+				Client client = new Client();
+				Disposables.add(client::close);
+				return client;
+			}
+		}
+		
+		static final class OfCookieManager {
+			
+			static final CookieManager INSTANCE = create();
+			
+			private static final CookieManager create() {
+				return new CookieManager(null, CookiePolicy.ACCEPT_ALL);
+			}
+		}
+		
+		static final class OfRequestBuilder {
+			
+			static final HttpRequest.Builder INSTANCE = create();
+			
+			private static final HttpRequest.Builder create() {
+				return (
+					HttpRequest.newBuilder()
+						.setHeader("User-Agent", USER_AGENT)
+						.timeout(defaultReadTimeout)
+				);
+			}
+		}
+		
+		static final class OfHeaders {
+			
+			static final BiPredicate<String, String> NO_FILTER = (a, b) -> true;
+			static final HttpHeaders EMPTY = HttpHeaders.of(Map.of(), NO_FILTER);
+		}
 	}
 	
-	private static final HttpClient.Builder newHttpClientBuilder() {
-		return HttpClient.newBuilder()
-					.connectTimeout(defaultConnectTimeout)
-					.cookieHandler(cookieManager())
-					.executor(newExecutor())
-					.sslContext(SSL.Contexts.aiaFetching())
-					.version(DEFAULT_HTTP_VERSION);
-	}
-	
-	private static final HttpClient newDefaultHttpClientWithRedirect() {
-		return newHttpClientBuilder().followRedirects(Redirect.NORMAL).build();
-	}
-	
-	private static final HttpClient newDefaultHttpClientNoRedirect() {
-		return newHttpClientBuilder().followRedirects(Redirect.NEVER).build();
-	}
-	
-	private static final CookieManager newCookieManager() {
-		return new CookieManager(null, CookiePolicy.ACCEPT_ALL);
-	}
-	
-	private static final HttpRequest.Builder newHttpRequestBuilder() {
-		return HttpRequest.newBuilder()
-					.setHeader("User-Agent", USER_AGENT)
-					.timeout(defaultReadTimeout);
+	/** @since 00.02.09 */
+	private static final class Client {
+		
+		private final Map<Key, HttpClient> clients = new ConcurrentHashMap<>();
+		private final Map<Transport.ProxyConfiguration, Key[]> keys = new ConcurrentHashMap<>();
+		
+		public HttpClient httpClientFor(Request request) {
+			return clients.computeIfAbsent(Key.of(request, keys), Key::createClient);
+		}
+		
+		public HttpClient defaultHttpClientFor(Request request) {
+			return clients.computeIfAbsent(Key.RedirectOnly.of(request.followRedirects()), Key::createClient);
+		}
+		
+		public void close() {
+			clients.clear();
+			keys.clear();
+		}
+		
+		private static final class Key {
+			
+			private static final class RedirectOnly {
+				
+				static final Key NEVER  = new Key(Redirect.NEVER,  null);
+				static final Key ALWAYS = new Key(Redirect.ALWAYS, null);
+				static final Key NORMAL = new Key(Redirect.NORMAL, null);
+				
+				static Key of(Redirect redirect) {
+					switch(redirect) {
+						case NEVER:  return NEVER;
+						case ALWAYS: return ALWAYS;
+						case NORMAL: return NORMAL;
+						default:     return NORMAL;
+					}
+				}
+			}
+			
+			private final Redirect redirect;
+			private final Transport.ProxyConfiguration proxyConfiguration;
+			private final HttpClient.Builder clientBuilder;
+			
+			private Key(Redirect redirect, Transport.ProxyConfiguration proxyConfiguration) {
+				this.redirect = redirect;
+				this.proxyConfiguration = proxyConfiguration;
+				this.clientBuilder = createClientBuilder();
+			}
+			
+			static Key of(Request request, Map<Transport.ProxyConfiguration, Key[]> cache) {
+				Redirect redirect = request.followRedirects();
+				Transport.ProxyConfiguration proxyConfiguration
+					= Transport.ProxyManager.provider().router().route(request);
+				
+				if(proxyConfiguration == null) {
+					return RedirectOnly.of(redirect); // Optimization
+				}
+				
+				Key[] keys = cache.computeIfAbsent(
+					proxyConfiguration,
+					(c) -> new Key[Redirect.values().length]
+				);
+				
+				int index = redirect.ordinal();
+				Key key = keys[index];
+				
+				// Racing threads may both create the key. That is fine, keys are immutable and equal.
+				if(key == null) {
+					keys[index] = key = new Key(redirect, proxyConfiguration);
+				}
+				
+				return key;
+			}
+			
+			private final HttpClient.Builder createClientBuilder() {
+				HttpClient.Builder builder = (
+					HttpClient.newBuilder()
+						.connectTimeout(defaultConnectTimeout)
+						.cookieHandler(Holder.OfCookieManager.INSTANCE)
+						.executor(Holder.OfExecutor.INSTANCE)
+						.sslContext(SSL.Contexts.aiaFetching())
+						.version(DEFAULT_HTTP_VERSION)
+				);
+				
+				builder = builder.followRedirects(redirect);
+				
+				if(proxyConfiguration != null) {
+					ProxySelector selector;
+					if((selector = proxyConfiguration.selector()) != null) {
+						builder = builder.proxy(selector);
+					}
+					
+					Authenticator authenticator;
+					if((authenticator = proxyConfiguration.authenticator()) != null) {
+						builder = builder.authenticator(authenticator);
+					}
+				}
+				
+				return builder;
+			}
+			
+			HttpClient createClient() {
+				return clientBuilder.build();
+			}
+			
+			@Override
+			public int hashCode() {
+				return Objects.hash(redirect, proxyConfiguration);
+			}
+			
+			@Override
+			public boolean equals(Object obj) {
+				if(!(obj instanceof Key)) return false;
+				Key other = (Key) obj;
+				return redirect == other.redirect && Objects.equals(proxyConfiguration, other.proxyConfiguration);
+			}
+			
+			@Override
+			public String toString() {
+				return "Web.Client.Key[redirect=" + redirect + ", proxyConfiguration=" + proxyConfiguration + "]";
+			}
+		}
 	}
 	
 	private static final Duration checkTimeout(Duration timeout) {
@@ -136,18 +295,16 @@ public final class Web {
 	}
 	
 	private static final HttpRequest.Builder httpRequestBuilder() {
-		return httpRequestBuilder.value().copy();
+		return Holder.OfRequestBuilder.INSTANCE.copy();
 	}
 	
 	private static final HttpClient httpClientFor(Request request) {
-		switch(request.followRedirects()) {
-			case NORMAL:
-			case ALWAYS:
-				return httpClientWithRedirect.value();
-			case NEVER:
-			default:
-				return httpClientNoRedirect.value();
-		}
+		return Holder.OfClient.INSTANCE.httpClientFor(request);
+	}
+	
+	/** @since 00.02.09 */
+	private static final HttpClient defaultHttpClientFor(Request request) {
+		return Holder.OfClient.INSTANCE.defaultHttpClientFor(request);
 	}
 	
 	/** @since 00.02.09 */
@@ -166,6 +323,21 @@ public final class Web {
 			L10N.Errors.ofNeutral().anyContains(message, "WEBINTERNALRETRY")
 				|| L10N.Errors.ofOS().anyEquals(message, "WSAECONNRESET")
 		);
+	}
+	
+	/** @since 00.02.09 */
+	private static final boolean isProxyErrorResponse(Response response) {
+		return response.headers().allValues("proxy-status").stream().anyMatch((v) -> v.contains("error="));
+	}
+	
+	/** @since 00.02.09 */
+	private static final boolean isProxyTunnelError(Throwable cause) {
+		if(!(cause instanceof IOException)) {
+			return false;
+		}
+		
+		String message = L10N.messageOf(cause);
+		return message != null && L10N.Errors.ofNeutral().anyContains(message, "WEBPROXYTUNNEL");
 	}
 	
 	/** @since 00.02.09 */
@@ -207,29 +379,56 @@ public final class Web {
 	
 	/** @since 00.02.09 */
 	private static final <T, R extends Response> R doRequest(
-			Request request, BiFunction<Request, HttpResponse<T>, R> constructor, BodyHandler<T> handler,
-			int retryInternalAttempt, int retryExternalAttempt
+		Request request,
+		BiFunction<Request, HttpResponse<T>, R> constructor,
+		BodyHandler<T> handler,
+		int retryInternalAttempt,
+		int retryExternalAttempt
 	) throws Exception {
+		HttpClient client = httpClientFor(request);
+		HttpClient defaultClient;
+		
 		do {
 			try {
 				R response = constructor.apply(
 					request,
-					httpClientFor(request)
+					client
 						.sendAsync(toHttpRequest(request), handler)
 						.get(request.timeout().toNanos(), TimeUnit.NANOSECONDS)
 				);
+				
+				// Proxy refused the request, fallback to the default client (without the proxy)
+				if(isProxyErrorResponse(response)
+						&& fallbackToDefaultClient
+						&& client != (defaultClient = defaultHttpClientFor(request))) {
+					response.close(); // Release the connection
+					client = defaultClient;
+					retryInternalAttempt = 0;
+					retryExternalAttempt = 0;
+					continue; // Retry the request
+				}
 				
 				Version targetVersion = request.version();
 				Version version = response.version();
 				
 				if(version != DEFAULT_HTTP_VERSION
-						|| (targetVersion != null && !targetVersion.equals(version))) {
+						|| (targetVersion != null && targetVersion != version)) {
 					Internal.setHttpVersion(request, version);
 				}
 				
 				return response;
 			} catch(ExecutionException ex) {
 				Throwable cause = ex.getCause();
+				
+				// Proxy refused the tunnel, fallback to the default client (without the proxy)
+				if(isProxyTunnelError(cause)
+						&& fallbackToDefaultClient
+						&& client != (defaultClient = defaultHttpClientFor(request))) {
+					client = defaultClient;
+					retryInternalAttempt = 0;
+					retryExternalAttempt = 0;
+					continue; // Retry the request
+				}
 				
 				// Handle HTTP/2 GOAWAY and other causes internally
 				if(isInternallyRetryableError(cause)) {
@@ -263,7 +462,9 @@ public final class Web {
 	}
 	
 	private static final <T, R extends Response> R doRequest(
-			Request request, BiFunction<Request, HttpResponse<T>, R> constructor, BodyHandler<T> handler
+		Request request,
+		BiFunction<Request, HttpResponse<T>, R> constructor,
+		BodyHandler<T> handler
 	) throws Exception {
 		return doRequest(request, constructor, handler, 0, 0);
 	}
@@ -289,8 +490,23 @@ public final class Web {
 		defaultReadTimeout = checkTimeout(timeout);
 	}
 	
+	/** @since 00.02.09 */
+	public static final Version defaultHttpVersion() {
+		return DEFAULT_HTTP_VERSION;
+	}
+	
+	/** @since 00.02.09 */
+	public static final boolean fallbackToDefaultClient() {
+		return fallbackToDefaultClient;
+	}
+	
+	/** @since 00.02.09 */
+	public static final void fallbackToDefaultClient(boolean fallback) {
+		fallbackToDefaultClient = fallback;
+	}
+	
 	public static final CookieManager cookieManager() {
-		return cookieManager.value();
+		return Holder.OfCookieManager.INSTANCE;
 	}
 	
 	public static final Response.OfString request(Request request) throws Exception {
@@ -346,19 +562,73 @@ public final class Web {
 	}
 	
 	/** @since 00.02.09 */
-	public static final WebSocket newWebSocket(Request request, WebSocket.Listener listener) {
-		return (
-			httpClientFor(request)
-				.newWebSocketBuilder()
-				.buildAsync(request.uri(), listener)
-				.join()
-		);
+	private static final WebSocket newWebSocket(
+		Request request,
+		WebSocket.Listener listener,
+		int retryInternalAttempt,
+		int retryExternalAttempt
+	) throws Exception {
+		HttpClient client = httpClientFor(request);
+		HttpClient defaultClient;
+		
+		do {
+			try {
+				return (
+					client
+						.newWebSocketBuilder()
+						.buildAsync(request.uri(), listener)
+						.get(request.timeout().toNanos(), TimeUnit.NANOSECONDS)
+				);
+			} catch(ExecutionException ex) {
+				Throwable cause = ex.getCause();
+				
+				// Proxy refused the tunnel, fallback to the default client (without the proxy)
+				if(isProxyTunnelError(cause)
+						&& fallbackToDefaultClient
+						&& client != (defaultClient = defaultHttpClientFor(request))) {
+					client = defaultClient;
+					retryInternalAttempt = 0;
+					retryExternalAttempt = 0;
+					continue; // Retry the request
+				}
+				
+				// Handle HTTP/2 GOAWAY and other causes internally
+				if(isInternallyRetryableError(cause)) {
+					if(retryInternalAttempt++ >= INTERNAL_RETRY_MAX_ATTEMPT) {
+						throw ex; // Propagate
+					}
+					
+					waitInternalRetry(retryInternalAttempt); // Wait a little
+					continue; // Retry the request
+				}
+				
+				// Allow retries when the request times out
+				if(isExternallyRetryableError(cause)) {
+					if(retryExternalAttempt++ >= request.retry()) {
+						throw ex; // Propagate
+					}
+					
+					continue; // Retry the request
+				}
+				
+				throw ex; // Propagate
+			} catch(TimeoutException ex) {
+				// Allow retries when the request times out
+				if(retryExternalAttempt++ >= request.retry()) {
+					throw ex; // Propagate
+				}
+				
+				continue; // Retry the request
+			}
+		} while(true);
 	}
 	
-	public static final void clear() {
-		if(cookieManager.isSet()) {
-			cookieManager.value().getCookieStore().removeAll();
-		}
+	/** @since 00.02.09 */
+	public static final WebSocket newWebSocket(
+		Request request,
+		WebSocket.Listener listener
+	) throws Exception {
+		return newWebSocket(request, listener, 0, 0);
 	}
 	
 	/** @since 00.02.09 */
@@ -389,24 +659,6 @@ public final class Web {
 			synchronized(versions) {
 				return versions.get(normalizedUri);
 			}
-		}
-	}
-	
-	private static final class WebThreadFactory implements ThreadFactory {
-		
-		private final String namePrefix;
-		private final AtomicInteger nextId = new AtomicInteger();
-		
-		private WebThreadFactory(int clientId) {
-			this.namePrefix = "WebClient-" + clientId + "-Thread-";
-		}
-		
-		@Override
-		public Thread newThread(Runnable r) {
-			String name = namePrefix + nextId.getAndIncrement();
-			Thread thread = new Thread(null, r, name, 0, false);
-			thread.setDaemon(true);
-			return thread;
 		}
 	}
 	
@@ -505,6 +757,8 @@ public final class Web {
 		protected final int retry;
 		/** @since 00.02.09 */
 		protected final Version version;
+		/** @since 00.02.09 */
+		protected final Map<Hint.Key<?>, Object> hints;
 		
 		protected Request(String method, Builder builder) {
 			this.method = Objects.requireNonNull(method);
@@ -518,6 +772,7 @@ public final class Web {
 			this.timeout = Objects.requireNonNull(builder.timeout());
 			this.retry = builder.retry();
 			this.version = builder.version();
+			this.hints = builder.hints();
 		}
 		
 		public static Builder of(URI uri) {
@@ -592,6 +847,13 @@ public final class Web {
 		public int retry() { return retry; }
 		/** @since 00.02.09 */
 		public Version version() { return version; }
+		/** @since 00.02.09 */
+		public Map<Hint.Key<?>, Object> hints() { return hints; }
+		
+		/** @since 00.02.09 */
+		public <T> Optional<T> hint(Hint.Key<T> key) {
+			return hints == null ? Optional.empty() : Optional.ofNullable(key.cast(hints.get(key)));
+		}
 		
 		protected static class GET extends Request {
 			
@@ -713,12 +975,13 @@ public final class Web {
 			private int retry;
 			/** @since 00.02.09 */
 			private Version version;
+			/** @since 00.02.09 */
+			private Map<Hint.Key<?>, Object> hints;
 			
 			private Builder(URI uri) {
 				this.uri = Objects.requireNonNull(uri);
 				headers = new HashMap<>();
 				cookies = new ArrayList<>();
-				followRedirects = Redirect.NORMAL;
 			}
 			
 			private Builder(Request request) {
@@ -732,6 +995,7 @@ public final class Web {
 				timeout = request.timeout();
 				retry = request.retry();
 				version = request.version();
+				hints = request.hints();
 			}
 			
 			protected static final <T> List<T> merge(List<T> list, Collection<T> values) {
@@ -757,7 +1021,7 @@ public final class Web {
 				}
 				
 				if(followRedirects == null) {
-					followRedirects = Redirect.NEVER;
+					followRedirects = Redirect.NORMAL;
 				}
 				
 				if(timeout == null || timeout.isNegative()) {
@@ -900,6 +1164,18 @@ public final class Web {
 			/** @since 00.02.09 */
 			public Builder version(Version version) { this.version = version; return this; }
 			
+			/** @since 00.02.09 */
+			public <T> Builder hint(Hint.Key<T> key, T value) {
+				Objects.requireNonNull(key);
+				
+				if(hints == null) {
+					hints = new HashMap<>();
+				}
+				
+				hints.put(key, value);
+				return this;
+			}
+			
 			public URI uri() { return uri; }
 			public String userAgent() { return userAgent; }
 			public Map<String, List<String>> headers() { return Collections.unmodifiableMap(headers); }
@@ -912,6 +1188,8 @@ public final class Web {
 			public int retry() { return retry; }
 			/** @since 00.02.09 */
 			public Version version() { return version; }
+			/** @since 00.02.09 */
+			public Map<Hint.Key<?>, Object> hints() { return hints == null ? null : Collections.unmodifiableMap(hints); }
 		}
 	}
 	
@@ -979,31 +1257,16 @@ public final class Web {
 	
 	public static final class Headers {
 		
-		private static final VarLoader<BiPredicate<String, String>> filter = VarLoader.of(Headers::newFilter);
-		private static final VarLoader<HttpHeaders> empty = VarLoader.of(Headers::newEmpty);
-		
 		// Forbid anyone to create an instance of this class
 		private Headers() {
 		}
 		
-		private static final BiPredicate<String, String> newFilter() {
-			return (a, b) -> true;
-		}
-		
-		private static final BiPredicate<String, String> noFilter() {
-			return filter.value();
-		}
-		
-		private static final HttpHeaders newEmpty() {
-			return HttpHeaders.of(Map.of(), noFilter());
-		}
-		
 		public static final HttpHeaders empty() {
-			return empty.value();
+			return Holder.OfHeaders.EMPTY;
 		}
 		
 		public static final HttpHeaders ofMap(Map<String, List<String>> headers) {
-			return HttpHeaders.of(headers, noFilter());
+			return HttpHeaders.of(headers, Holder.OfHeaders.NO_FILTER);
 		}
 		
 		public static final HttpHeaders ofSingleMap(Map<String, String> headers) {
@@ -1217,6 +1480,59 @@ public final class Web {
 		
 		public static final void clear() {
 			cookieManager().getCookieStore().removeAll();
+		}
+	}
+	
+	/** @since 00.02.09 */
+	public static final class Hint {
+		
+		public static final Key<Geolocation> GEOLOCATION = Key.of("geolocation", Geolocation.class);
+		
+		private Hint() { throw new AssertionError("No instances"); }
+		
+		public static final class Key<T> {
+			
+			private final String name;
+			private final Class<T> type;
+			
+			private Key(String name, Class<T> type) {
+				this.name = Objects.requireNonNull(name);
+				this.type = Objects.requireNonNull(type);
+			}
+			
+			public static <T> Key<T> of(String name, Class<T> type) { return new Key<>(name, type); }
+			public static Key<String> of(String name) { return of(name, String.class); }
+			
+			T cast(Object value) { return type.cast(value); }
+			@Override public String toString() { return name; }
+		}
+		
+		public static final class Geolocation {
+			
+			public static final Geolocation ANY = of("*");
+			public static final Geolocation CZ = of("CZ");
+			public static final Geolocation SK = of("SK");
+			
+			private final String isoCountryCode;
+			
+			private Geolocation(String isoCountryCode) {
+				this.isoCountryCode = Objects.requireNonNull(isoCountryCode);
+			}
+			
+			public static Geolocation of(String isoCountryCode) {
+				return new Geolocation(isoCountryCode.toUpperCase(Locale.ROOT));
+			}
+			
+			public String isoCountryCode() { return isoCountryCode; }
+			
+			@Override
+			public boolean equals(Object obj) {
+				return obj instanceof Geolocation
+							&& isoCountryCode.equals(((Geolocation) obj).isoCountryCode);
+			}
+			
+			@Override public int hashCode() { return isoCountryCode.hashCode(); }
+			@Override public String toString() { return isoCountryCode; }
 		}
 	}
 }
