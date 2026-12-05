@@ -262,6 +262,7 @@ public final class Transport {
 			try {
 				downstream.setTcpNoDelay(true);
 				upstream = (SSLSocket) sslSocketFactory.createSocket(upstreamHost, upstreamPort);
+				upstream.setTcpNoDelay(true); // Avoid Nagle + delayed ACK stalls
 				
 				// Enforce hostname verification against the proxy's certificate - raw SSLSocket
 				// doesn't do this by default.
