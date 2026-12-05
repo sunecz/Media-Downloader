@@ -43,6 +43,8 @@ public final class MkvMergeConverter implements Converter {
 	private ReadOnlyProcess process;
 	private ConversionTracker.OfPercentage tracker;
 	private MkvMerge.Command command;
+	private MkvMerge.Command altered;
+	private Path logPath;
 	
 	private Exception exception;
 	private final ReusableMatcher matcher = REGEX_LINE_PROGRESS.reusableMatcher();
@@ -122,7 +124,8 @@ public final class MkvMergeConverter implements Converter {
 	private final void doStart() throws Exception {
 		state.set(TaskStates.RUNNING);
 		
-		MkvMerge.Command altered = alterOutputs(command);
+		altered = alterOutputs(command);
+		logPath = null;
 		
 		tracker = new ConversionTracker.OfPercentage(true);
 		trackerManager.tracker(tracker);
@@ -131,8 +134,6 @@ public final class MkvMergeConverter implements Converter {
 			NIO.deleteFile(output.path());
 			NIO.createFile(output.path());
 		}
-		
-		Path logPath = null;
 		
 		try {
 			Path uniquePath = NIO.uniqueFile("mkvmerge-converter-", ".log");
@@ -146,8 +147,12 @@ public final class MkvMergeConverter implements Converter {
 		}
 		
 		// Exit code 1 only means that there were warnings
-		int exitCode;
-		if((exitCode = doConversion(altered)) != 0 && exitCode != 1 && !isStopped()) {
+		int exitCode = doConversion(altered);
+		
+		if(isStopped()) return; // The partial files are discarded in start()
+		
+		// Exit code 1 only means that there were warnings
+		if(exitCode != 0 && exitCode != 1) {
 			String message = String.format(
 				"mkvmerge exited with non-zero code: %d.%s%s If the input format is not supported, "
 					+ "switch the conversion provider to ffmpeg.",
@@ -161,13 +166,7 @@ public final class MkvMergeConverter implements Converter {
 			throw new IllegalStateException(message);
 		}
 		
-		try {
-			writerLog.close();
-			writerLog = null;
-			NIO.deleteFile(logPath);
-		} catch(IOException ex) {
-			// Ignore
-		}
+		closeLog();
 		
 		for(Pair<Output, Output> pair : Utils.zipIterable(
 			command.outputs().stream(),
@@ -175,6 +174,34 @@ public final class MkvMergeConverter implements Converter {
 			Pair::new
 		)) {
 			NIO.moveForce(pair.b.path(), pair.a.path());
+		}
+	}
+	
+	private final void closeLog() {
+		try {
+			BufferedWriter writer = writerLog;
+			writerLog = null;
+			
+			if(writer != null) {
+				writer.close();
+			}
+			
+			if(logPath != null) {
+				NIO.deleteFile(logPath);
+			}
+		} catch(IOException ex) {
+			// Ignore
+		}
+	}
+	
+	/** Deletes the files of a conversion that was stopped. */
+	private final void discardPartial() {
+		closeLog();
+		
+		if(altered != null) {
+			for(Output output : altered.outputs()) {
+				Ignore.callVoid(() -> NIO.deleteFile(output.path()));
+			}
 		}
 	}
 	
@@ -189,6 +216,13 @@ public final class MkvMergeConverter implements Converter {
 		state.set(stopState);
 		
 		if(process != null) {
+			// Kill the process first, since closing it waits until the process ends on its own
+			Process p = process.process();
+			
+			if(p != null) {
+				p.destroyForcibly();
+			}
+			
 			process.close();
 		}
 		
@@ -216,7 +250,9 @@ public final class MkvMergeConverter implements Converter {
 		} finally {
 			doStop(TaskStates.DONE);
 			
-			if(isDone() && !isError()) {
+			if(isStopped()) {
+				discardPartial();
+			} else if(isDone() && !isError()) {
 				// Delete input files if and only if the conversion is successfully done
 				for(Input input : command.inputs()) {
 					Ignore.callVoid(() -> NIO.deleteFile(input.path()));

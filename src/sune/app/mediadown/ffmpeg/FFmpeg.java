@@ -1,6 +1,7 @@
 package sune.app.mediadown.ffmpeg;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -725,6 +726,7 @@ public final class FFmpeg {
 	
 	public static final class Command extends ConversionCommand {
 		
+		private List<String> arguments;
 		private String string;
 		
 		protected Command(List<Input> inputs, List<Output> outputs, List<Option> options, Metadata metadata) {
@@ -739,93 +741,63 @@ public final class FFmpeg {
 			return new Builder(command);
 		}
 		
-		private final String construct() {
-			return (new Constructor(this)).string();
+		private static final void addOption(List<String> arguments, Option option) {
+			arguments.add((option.isLong() ? "--" : "-") + option.name());
+			
+			if(option.hasValue()) {
+				arguments.add(option.value());
+			}
+		}
+		
+		private static final void addPoint(List<String> arguments, Path path, MediaFormat format,
+				List<Option> options, String argName, boolean includeFormat) {
+			for(Option option : options) {
+				addOption(arguments, option);
+			}
+			
+			if(includeFormat && !format.is(MediaFormat.UNKNOWN) && !MediaFormat.fromPath(path).is(format)) {
+				arguments.add("-f");
+				arguments.add(format.toString().toLowerCase());
+			}
+			
+			if(argName != null) {
+				arguments.add("-" + argName);
+			}
+			
+			arguments.add(path.toAbsolutePath().toString());
+		}
+		
+		private final List<String> construct() {
+			List<String> arguments = new ArrayList<>();
+			
+			for(Option option : options) {
+				addOption(arguments, option);
+			}
+			
+			for(Input input : inputs) {
+				boolean includeFormat = !input.metadata().has("noExplicitFormat");
+				addPoint(arguments, input.path(), input.format(), input.options(), "i", includeFormat);
+			}
+			
+			for(Output output : outputs) {
+				boolean includeFormat = !output.metadata().has("noExplicitFormat");
+				addPoint(arguments, output.path(), output.format(), output.options(), null, includeFormat);
+			}
+			
+			return List.copyOf(arguments);
+		}
+		
+		/**
+		 * @return The arguments of the command, neither quoted nor escaped.
+		 * @since 00.02.09
+		 */
+		public List<String> arguments() {
+			return arguments == null ? (arguments = construct()) : arguments;
 		}
 		
 		@Override
 		public String string() {
-			return string == null ? (string = construct()) : string;
-		}
-		
-		private static final class Constructor {
-			
-			private static final Regex REGEX_NEEDS_QUOTES = Regex.of("[\\s\"']");
-			/** @since 00.02.09 */
-			private static final Regex REGEX_ESCAPE = Regex.of("\"");
-			
-			private final Command command;
-			
-			private Constructor(Command command) {
-				this.command = command;
-			}
-			
-			private final boolean needsQuotes(String value) {
-				return REGEX_NEEDS_QUOTES.matcher(value).find();
-			}
-			
-			private final String escape(String value) {
-				return REGEX_ESCAPE.replaceAll(value, "\\\"");
-			}
-			
-			private final void handle(StringBuilder builder, boolean isLong, String name, String value,
-					boolean forceQuotes) {
-				if(name != null) {
-					builder.append(' ');
-					builder.append('-');
-					
-					if(isLong) {
-						builder.append('-');
-					}
-					
-					builder.append(name);
-				}
-				
-				if(value != null) {
-					builder.append(' ');
-					
-					if(forceQuotes || needsQuotes(value)) {
-						builder.append('"').append(escape(value)).append('"');
-					} else {
-						builder.append(value);
-					}
-				}
-			}
-			
-			private final void handle(StringBuilder builder, Path path, MediaFormat format, List<Option> options,
-					String argName, boolean includeFormat) {
-				for(Option option : options) handle(builder, option);
-				
-				if(includeFormat && !format.is(MediaFormat.UNKNOWN) && !MediaFormat.fromPath(path).is(format)) {
-					handle(builder, false, "f", format.toString().toLowerCase(), false);
-				}
-				
-				handle(builder, false, argName, path.toAbsolutePath().toString(), true);
-			}
-			
-			private final void handle(StringBuilder builder, Option option) {
-				handle(builder, option.isLong(), option.name(), option.value(), false);
-			}
-			
-			private final void handle(StringBuilder builder, Input input) {
-				boolean includeFormat = !input.metadata().has("noExplicitFormat");
-				handle(builder, input.path(), input.format(), input.options(), "i", includeFormat);
-			}
-			
-			private final void handle(StringBuilder builder, Output output) {
-				boolean includeFormat = !output.metadata().has("noExplicitFormat");
-				handle(builder, output.path(), output.format(), output.options(), null, includeFormat);
-			}
-			
-			public String string() {
-				StringBuilder builder = new StringBuilder();
-				
-				for(Option option : command.options()) handle(builder, option);
-				for(Input input   : command.inputs())  handle(builder, input);
-				for(Output output : command.outputs()) handle(builder, output);
-				
-				return builder.toString().stripLeading();
-			}
+			return string == null ? (string = join(arguments())) : string;
 		}
 		
 		public static final class Builder extends ConversionCommand.Builder {

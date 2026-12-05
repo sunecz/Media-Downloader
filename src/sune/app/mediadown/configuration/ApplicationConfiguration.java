@@ -37,7 +37,7 @@ public abstract class ApplicationConfiguration extends Configuration implements 
 	protected ApplicationConfiguration(SSDCollection data, Map<String, ConfigurationProperty<?>> properties) {
 		super(NAME, data, properties);
 	}
-
+	
 	public static final ApplicationConfiguration.Builder builder(Path path) {
 		ApplicationConfiguration.Builder builder = new ApplicationConfiguration.Builder(path);
 		

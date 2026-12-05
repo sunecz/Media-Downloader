@@ -4,7 +4,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
-import java.util.stream.Collectors;
 
 import sune.api.process.Processes;
 import sune.api.process.ReadOnlyProcess;
@@ -24,7 +23,6 @@ import sune.app.mediadown.media.ResolvedMedia;
 import sune.app.mediadown.os.OS;
 import sune.app.mediadown.util.Metadata;
 import sune.app.mediadown.util.NIO;
-import sune.app.mediadown.util.Regex;
 
 /** @since 00.02.09 */
 public final class MkvMerge {
@@ -38,7 +36,7 @@ public final class MkvMerge {
 	private static final Path ensureBinary() {
 		if(path == null) {
 			path = NIO.localPath("resources/binary", OS.current().executableFileName("mkvmerge"));
-
+			
 			if(!NIO.isRegularFile(path)) {
 				throw new IllegalStateException(String.format(
 					"mkvmerge was not found at %s. It is downloaded on startup when mkvmerge is the "
@@ -47,7 +45,7 @@ public final class MkvMerge {
 				));
 			}
 		}
-
+		
 		return path;
 	}
 	
@@ -155,9 +153,6 @@ public final class MkvMerge {
 	
 	public static final class Command extends ConversionCommand {
 		
-		private static final Regex REGEX_NEEDS_QUOTES = Regex.of("[\\s\"']");
-		private static final Regex REGEX_ESCAPE = Regex.of("\"");
-		
 		private List<String> arguments;
 		private String string;
 		
@@ -179,12 +174,6 @@ public final class MkvMerge {
 			if(option.hasValue()) {
 				arguments.add(option.value());
 			}
-		}
-		
-		private static final String quoted(String argument) {
-			return REGEX_NEEDS_QUOTES.matcher(argument).find()
-						? '"' + REGEX_ESCAPE.replaceAll(argument, Regex.quoteReplacement("\\\"")) + '"'
-						: argument;
 		}
 		
 		private final List<String> construct() {
@@ -216,9 +205,7 @@ public final class MkvMerge {
 		
 		@Override
 		public String string() {
-			return string == null
-						? (string = arguments().stream().map(Command::quoted).collect(Collectors.joining(" ")))
-						: string;
+			return string == null ? (string = join(arguments())) : string;
 		}
 		
 		public static final class Builder extends ConversionCommand.Builder {

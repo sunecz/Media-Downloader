@@ -37,6 +37,7 @@ import sune.app.mediadown.util.ProcessUtils;
 import sune.app.mediadown.util.Regex;
 import sune.app.mediadown.util.Regex.ReusableMatcher;
 import sune.app.mediadown.util.Utils;
+import sune.app.mediadown.util.Utils.Ignore;
 
 /** @since 00.02.09 */
 public final class FFmpegFixer implements MediaFixer {
@@ -268,6 +269,8 @@ public final class FFmpegFixer implements MediaFixer {
 		trackerManager.tracker(tracker);
 		
 		for(String step : steps) {
+			if(isStopped()) return; // The partial files are discarded in start()
+			
 			// Notify the tracker of step change, before parsing the step
 			tracker.updateStep(step);
 			
@@ -278,6 +281,8 @@ public final class FFmpegFixer implements MediaFixer {
 			}
 			
 			for(FFmpeg.Command.Builder builder : commands) {
+				if(isStopped()) return; // Do not continue
+				
 				FFmpeg.Command command = addCommonOptions(builder).build();
 				
 				for(Output output : command.outputs()) {
@@ -293,6 +298,8 @@ public final class FFmpegFixer implements MediaFixer {
 				}
 			}
 			
+			if(isStopped()) return; // Do not continue
+			
 			for(Path path : tempPaths) {
 				try {
 					NIO.delete(path);
@@ -306,6 +313,8 @@ public final class FFmpegFixer implements MediaFixer {
 		
 		tracker.updateState(PipelineStates.MEDIA_FIX);
 		
+		if(isStopped()) return; // Do not replace the original files
+		
 		for(int i = 0, l = inputs.size(); i < l; ++i) {
 			ConversionMedia input = inputs.get(i);
 			Path newPath = mapInputs.get(i);
@@ -316,6 +325,20 @@ public final class FFmpegFixer implements MediaFixer {
 				NIO.move(newPath, oldPath);
 			}
 		}
+	}
+	
+	/** Deletes the files of a media fix that was stopped, the original files are kept. */
+	private final void discardPartial() {
+		for(Path path : tempPaths) {
+			Ignore.callVoid(() -> NIO.deleteFile(path));
+		}
+		
+		for(Path path : mapInputs.values()) {
+			Ignore.callVoid(() -> NIO.deleteFile(path));
+		}
+		
+		tempPaths.clear();
+		mapInputs.clear();
 	}
 	
 	private final void doStop(int stopState) throws Exception {
@@ -329,6 +352,13 @@ public final class FFmpegFixer implements MediaFixer {
 		state.set(stopState);
 		
 		if(process != null) {
+			// Kill the process first, since closing it waits until the process ends on its own
+			Process p = process.process();
+			
+			if(p != null) {
+				p.destroyForcibly();
+			}
+			
 			process.close();
 		}
 		
@@ -352,6 +382,11 @@ public final class FFmpegFixer implements MediaFixer {
 			throw ex; // Propagate the error
 		} finally {
 			doStop(TaskStates.DONE);
+			
+			if(isStopped()) {
+				discardPartial();
+			}
+			
 			eventRegistry.call(MediaFixEvent.END, this);
 		}
 	}

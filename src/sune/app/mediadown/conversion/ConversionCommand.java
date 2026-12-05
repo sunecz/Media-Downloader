@@ -5,9 +5,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import sune.app.mediadown.media.MediaFormat;
 import sune.app.mediadown.util.Metadata;
+import sune.app.mediadown.util.Regex;
 import sune.app.mediadown.util.Utils;
 
 /**
@@ -51,6 +53,9 @@ public abstract class ConversionCommand {
 	protected final List<Option> options;
 	protected final Metadata metadata;
 	
+	private static final Regex REGEX_NEEDS_QUOTES = Regex.of("[\\s\"']");
+	private static final Regex REGEX_ESCAPE = Regex.of("\"");
+	
 	protected ConversionCommand(List<Input> inputs, List<Output> outputs, List<Option> options, Metadata metadata) {
 		this.inputs = List.copyOf(Objects.requireNonNull(inputs));
 		this.outputs = List.copyOf(Objects.requireNonNull(outputs));
@@ -75,6 +80,20 @@ public abstract class ConversionCommand {
 	}
 	
 	public abstract String string();
+	
+	/**
+	 * Joins the arguments into a command string, quoting those with whitespace or quotes.
+	 * @since 00.02.09
+	 */
+	protected static final String join(List<String> arguments) {
+		return arguments.stream().map(ConversionCommand::quoted).collect(Collectors.joining(" "));
+	}
+	
+	private static final String quoted(String argument) {
+		return REGEX_NEEDS_QUOTES.matcher(argument).find()
+					? '"' + REGEX_ESCAPE.replaceAll(argument, Regex.quoteReplacement("\\\"")) + '"'
+					: argument;
+	}
 	
 	@Override
 	public int hashCode() {

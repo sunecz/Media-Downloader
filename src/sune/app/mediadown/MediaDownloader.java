@@ -1603,14 +1603,14 @@ public final class MediaDownloader {
 	/** @since 00.02.09 */
 	private static final void finalizeConfiguration() {
 		configuration.build();
-	
+		
 		// Save the configuration
 		Ignore.callVoid(
 			() -> configuration.writer().save(Common.configurationPath()),
 			MediaDownloader::error
 		);
 	}
-
+	
 	/** @since 00.02.09 */
 	private static final void updateResourcesIfVersionChanged() {
 		if(!VERSION.equals(previousVersion)) {
@@ -2511,7 +2511,7 @@ public final class MediaDownloader {
 		/** Raw builder values before the build, built properties after. */
 		private final void refreshProperties() {
 			properties.clear();
-		
+			
 			if(configuration != null) {
 				properties.putAll(configuration.properties());
 			} else {

@@ -44,6 +44,8 @@ public final class FFmpegConverter implements Converter {
 	private ReadOnlyProcess process;
 	private ConversionTracker.OfTime tracker;
 	private FFmpeg.Command command;
+	private FFmpeg.Command altered;
+	private Path logPath;
 	
 	private Exception exception;
 	private final ReusableMatcher matcher = REGEX_LINE_PROGRESS.reusableMatcher();
@@ -132,7 +134,8 @@ public final class FFmpegConverter implements Converter {
 		state.set(TaskStates.RUNNING);
 		
 		double duration = command.metadata().get("duration", MediaConstants.UNKNOWN_DURATION);
-		FFmpeg.Command altered = alterOutputs(command);
+		altered = alterOutputs(command);
+		logPath = null;
 		boolean isMerge = altered.outputs().stream().allMatch((o) -> o.options().contains(Options.codecCopy()));
 		
 		tracker = new ConversionTracker.OfTime(duration, isMerge);
@@ -142,8 +145,6 @@ public final class FFmpegConverter implements Converter {
 			NIO.deleteFile(output.path());
 			NIO.createFile(output.path());
 		}
-		
-		Path logPath = null;
 		
 		try {
 			Path uniquePath = NIO.uniqueFile("ffmpeg-converter-", ".log");
@@ -156,8 +157,13 @@ public final class FFmpegConverter implements Converter {
 			// Ignore
 		}
 		
-		int exitCode;
-		if((exitCode = doConversion(altered)) != 0 && !isStopped()) {
+		int exitCode = doConversion(altered);
+		
+		if(isStopped()) {
+			return; // The partial files are discarded in start()
+		}
+		
+		if(exitCode != 0) {
 			String message = String.format(
 				"FFmpeg exited with non-zero code: %d.%s", exitCode,
 				logPath != null
@@ -168,13 +174,7 @@ public final class FFmpegConverter implements Converter {
 			throw new IllegalStateException(message);
 		}
 		
-		try {
-			writerLog.close();
-			writerLog = null;
-			NIO.deleteFile(logPath);
-		} catch(IOException ex) {
-			// Ignore
-		}
+		closeLog();
 		
 		for(Pair<Output, Output> pair : Utils.zipIterable(
 			command.outputs().stream(),
@@ -182,6 +182,34 @@ public final class FFmpegConverter implements Converter {
 			Pair::new
 		)) {
 			NIO.moveForce(pair.b.path(), pair.a.path());
+		}
+	}
+	
+	private final void closeLog() {
+		try {
+			BufferedWriter writer = writerLog;
+			writerLog = null;
+			
+			if(writer != null) {
+				writer.close();
+			}
+			
+			if(logPath != null) {
+				NIO.deleteFile(logPath);
+			}
+		} catch(IOException ex) {
+			// Ignore
+		}
+	}
+	
+	/** Deletes the files of a conversion that was stopped. */
+	private final void discardPartial() {
+		closeLog();
+		
+		if(altered != null) {
+			for(Output output : altered.outputs()) {
+				Ignore.callVoid(() -> NIO.deleteFile(output.path()));
+			}
 		}
 	}
 	
@@ -196,6 +224,13 @@ public final class FFmpegConverter implements Converter {
 		state.set(stopState);
 		
 		if(process != null) {
+			// Kill the process first, since closing it waits until the process ends on its own
+			Process p = process.process();
+			
+			if(p != null) {
+				p.destroyForcibly();
+			}
+			
 			process.close();
 		}
 		
@@ -223,7 +258,9 @@ public final class FFmpegConverter implements Converter {
 		} finally {
 			doStop(TaskStates.DONE);
 			
-			if(isDone()) {
+			if(isStopped()) {
+				discardPartial();
+			} else if(isDone() && !isError()) {
 				// Delete input files if and only if the conversion is successfully done
 				for(Input input : command.inputs()) {
 					Ignore.callVoid(() -> NIO.deleteFile(input.path()));
