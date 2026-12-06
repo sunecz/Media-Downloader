@@ -309,20 +309,21 @@ public final class Web {
 	
 	/** @since 00.02.09 */
 	private static final boolean isInternallyRetryableError(Throwable cause) {
-		if(!(cause instanceof IOException)) {
-			return false;
+		// The telling message may be on a nested cause, e.g. a truncated body wraps an EOF.
+		for(int depth = 0; cause != null && depth < 8; cause = cause.getCause(), ++depth) {
+			String message;
+			
+			if(!(cause instanceof IOException) || (message = L10N.messageOf(cause)) == null) {
+				continue;
+			}
+			
+			if(L10N.Errors.ofNeutral().anyContains(message, "WEBINTERNALRETRY")
+					|| L10N.Errors.ofOS().anyEquals(message, "WSAECONNRESET")) {
+				return true;
+			}
 		}
 		
-		String message = L10N.messageOf(cause);
-		
-		if(message == null) {
-			return false;
-		}
-		
-		return (
-			L10N.Errors.ofNeutral().anyContains(message, "WEBINTERNALRETRY")
-				|| L10N.Errors.ofOS().anyEquals(message, "WSAECONNRESET")
-		);
+		return false;
 	}
 	
 	/** @since 00.02.09 */
