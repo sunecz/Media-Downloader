@@ -988,15 +988,16 @@ public final class Web {
 			private Builder(Request request) {
 				uri = request.uri();
 				userAgent = request.userAgent();
-				headers = request.headers();
-				cookies = request.cookies();
+				headers = new HashMap<>();
+				request.headers().forEach((k, v) -> headers.put(k, new ArrayList<>(v)));
+				cookies = new ArrayList<>(request.cookies());
 				followRedirects = request.followRedirects();
 				identifier = request.identifier();
 				range = request.range();
 				timeout = request.timeout();
 				retry = request.retry();
 				version = request.version();
-				hints = request.hints();
+				hints = request.hints() == null ? null : new HashMap<>(request.hints());
 			}
 			
 			protected static final <T> List<T> merge(List<T> list, Collection<T> values) {
