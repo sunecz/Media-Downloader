@@ -289,6 +289,11 @@ public abstract class ApplicationConfiguration extends Configuration implements 
 			update_registries = arrayValue(PROPERTY_UPDATE_REGISTRIES).values().stream()
 				.map(String::valueOf)
 				.collect(Collectors.toList());
+			proxy_providerFactory = ProxyManager.factory(
+				objectTypeValue(PROPERTY_PROXY_PROVIDER_FACTORY)
+					.getDirectString("name", null)
+			);
+			proxy_allowFallback = booleanValue(PROPERTY_PROXY_ALLOW_FALLBACK);
 		}
 		
 		/** @since 00.02.07 */
