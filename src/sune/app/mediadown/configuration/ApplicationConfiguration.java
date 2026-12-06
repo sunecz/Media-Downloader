@@ -21,6 +21,7 @@ import sune.app.mediadown.media.MediaFormat;
 import sune.app.mediadown.media.MediaTitleFormat;
 import sune.app.mediadown.media.MediaTitleFormats;
 import sune.app.mediadown.media.MediaTitleFormats.NamedMediaTitleFormat;
+import sune.app.mediadown.net.Transport;
 import sune.app.mediadown.net.Transport.ProxyManager;
 import sune.app.mediadown.net.Web;
 import sune.app.mediadown.resource.ResourceRegistry;
@@ -189,6 +190,9 @@ public abstract class ApplicationConfiguration extends Configuration implements 
 		builder.addProperty(ConfigurationProperty.ofBoolean(PROPERTY_PROXY_ALLOW_FALLBACK)
 			.inGroup(GROUP_PROXY)
 			.withDefaultValue(true));
+		builder.addProperty(ConfigurationProperty.ofInteger(PROPERTY_PROXY_PARALLELISM)
+			.inGroup(GROUP_PROXY)
+			.withDefaultValue(Transport.PARALLELISM_UNBOUNDED));
 		
 		return builder;
 	}
@@ -237,6 +241,8 @@ public abstract class ApplicationConfiguration extends Configuration implements 
 		private ProxyProvider.Factory proxy_providerFactory;
 		/** @since 00.02.09 */
 		private boolean proxy_allowFallback;
+		/** @since 00.02.09 */
+		private int proxy_parallelism;
 		
 		private Built(Path path, SSDCollection data, Map<String, ConfigurationProperty<?>> properties) {
 			super(data, properties);
@@ -294,6 +300,7 @@ public abstract class ApplicationConfiguration extends Configuration implements 
 					.getDirectString("name", null)
 			);
 			proxy_allowFallback = booleanValue(PROPERTY_PROXY_ALLOW_FALLBACK);
+			proxy_parallelism = intValue(PROPERTY_PROXY_PARALLELISM);
 		}
 		
 		/** @since 00.02.07 */
@@ -344,6 +351,8 @@ public abstract class ApplicationConfiguration extends Configuration implements 
 		@Override public ProxyProvider.Factory proxyProviderFactory() { return proxy_providerFactory; }
 		/** @since 00.02.09 */
 		@Override public boolean proxyAllowFallback() { return proxy_allowFallback; }
+		/** @since 00.02.09 */
+		@Override public int proxyParallelism() { return proxy_parallelism; }
 	}
 	
 	public static final class Builder extends Configuration.Builder implements ApplicationConfigurationAccessor {
@@ -507,6 +516,12 @@ public abstract class ApplicationConfiguration extends Configuration implements 
 		@Override
 		public boolean proxyAllowFallback() {
 			return accessor().booleanValue(PROPERTY_PROXY_ALLOW_FALLBACK);
+		}
+		
+		/** @since 00.02.09 */
+		@Override
+		public int proxyParallelism() {
+			return accessor().intValue(PROPERTY_PROXY_PARALLELISM);
 		}
 		
 		@Override

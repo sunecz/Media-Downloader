@@ -48,7 +48,7 @@ final class GlobalProxyProvider implements ProxyProvider {
 				if(forHttp  == null) forHttp  = forHttps;
 				
 				ProxyConfiguration configuration = new ProxyConfiguration(
-					Transport.proxySelectorOf(forHttp.uri(), forHttps.uri()),
+					Transport.proxySelectorOf(forHttp.uri(), forHttps.uri(), Transport.PARALLELISM_UNBOUNDED),
 					new ProxyAuthenticator(forHttp.credentialsName(), forHttps.credentialsName())
 				);
 				

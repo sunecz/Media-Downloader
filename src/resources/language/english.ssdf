@@ -346,7 +346,8 @@
 				},
 				proxy: {
 					providerFactory: "Proxy provider",
-					allowFallback:   "Allow connecting without proxy"
+					allowFallback:   "Allow connecting without proxy",
+					parallelism:     "Maximum number of proxy connections (0 = unlimited)"
 				},
 				plugins: {
 					autoUpdateCheck: "Automatic plugin updates"

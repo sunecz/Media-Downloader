@@ -1,7 +1,12 @@
 package sune.app.mediadown.net;
 
+import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InterruptedIOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.Authenticator;
 import java.net.InetAddress;
@@ -11,18 +16,23 @@ import java.net.ProxySelector;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketAddress;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -64,8 +74,44 @@ public final class Transport {
 		return InetSocketAddress.createUnresolved(uri.getHost(), portOf(uri));
 	}
 	
-	public static final ProxySelector proxySelectorOf(URI uriForHttp, URI uriForHttps) {
-		return new CommonProxySelector(uriForHttp, uriForHttps);
+	public static final int PARALLELISM_UNBOUNDED = 0;
+	
+	private static volatile int maxProxyParallelism = PARALLELISM_UNBOUNDED;
+	
+	public static final int maxProxyParallelism() {
+		return maxProxyParallelism;
+	}
+	
+	public static final void maxProxyParallelism(int parallelism) {
+		maxProxyParallelism = Math.max(PARALLELISM_UNBOUNDED, parallelism);
+	}
+	
+	static final int effectiveParallelism(int proxy, int app) {
+		proxy = Math.max(PARALLELISM_UNBOUNDED, proxy);
+		app = Math.max(PARALLELISM_UNBOUNDED, app);
+		
+		if(proxy == PARALLELISM_UNBOUNDED) return app;
+		if(app == PARALLELISM_UNBOUNDED) return proxy;
+		
+		return Math.min(proxy, app);
+	}
+	
+	/** Connections above the {@code parallelism} limit of the proxy are queued, not rejected. */
+	public static final ProxySelector proxySelectorOf(URI uriForHttp, URI uriForHttps, int parallelism) {
+		return new CommonProxySelector(
+			uriForHttp,
+			uriForHttps,
+			effectiveParallelism(parallelism, maxProxyParallelism)
+		);
+	}
+	
+	private static final boolean isSecure(URI uri) {
+		return "https".equalsIgnoreCase(uri.getScheme());
+	}
+	
+	private static final void closeQuietly(Closeable closeable) {
+		if(closeable == null) return;
+		try { closeable.close(); } catch(IOException ex) {}
 	}
 	
 	public static class ProxyConfiguration {
@@ -138,13 +184,13 @@ public final class Transport {
 	
 	private static final class Holder {
 		
-		static final class OfTLSProxyBridgePool {
+		static final class OfProxyBridgePool {
 			
-			static final TLSProxyBridgePool INSTANCE = create();
+			static final ProxyBridgePool INSTANCE = create();
 			
-			private static final TLSProxyBridgePool create() {
+			private static final ProxyBridgePool create() {
 				SSLContext sslContext = SSL.Contexts.aiaFetching();
-				TLSProxyBridgePool instance = new TLSProxyBridgePool(sslContext);
+				ProxyBridgePool instance = new ProxyBridgePool(sslContext);
 				Disposables.add(instance::close);
 				return instance;
 			}
@@ -158,27 +204,26 @@ public final class Transport {
 		private final List<Proxy> listForHttp;
 		private final List<Proxy> listForHttps;
 		
-		CommonProxySelector(URI uriForHttp, URI uriForHttps) {
-			this.listForHttp  = resolveList(Objects.requireNonNull(uriForHttp));
-			this.listForHttps = resolveList(Objects.requireNonNull(uriForHttps));
+		CommonProxySelector(URI uriForHttp, URI uriForHttps, int parallelism) {
+			this.listForHttp  = resolveList(Objects.requireNonNull(uriForHttp), parallelism);
+			this.listForHttps = resolveList(Objects.requireNonNull(uriForHttps), parallelism);
 		}
 		
-		private static final List<Proxy> resolveList(URI uri) {
+		private static final List<Proxy> resolveList(URI uri, int parallelism) {
 			InetSocketAddress address;
-			switch(uri.getScheme().toLowerCase(Locale.ROOT)) {
-				case "https":
-					// Java's HttpClient doesn't support TLS proxy. The workaround is to route
-					// traffic through an additional small forwarding proxy. This proxy accepts
-					// any connection, does handshake with the actual configured proxy and then
-					// forwards all following traffic.
-					address = new InetSocketAddress(
-						InetAddress.getLoopbackAddress(),
-						Holder.OfTLSProxyBridgePool.INSTANCE.getLocalPort(uri)
-					);
-					break;
-				default:
-					address = socketAddressOf(uri);
-					break;
+			
+			// Java's HttpClient doesn't support TLS proxy. The workaround is to route
+			// traffic through an additional small forwarding proxy. This proxy accepts
+			// any connection, does handshake with the actual configured proxy and then
+			// forwards all following traffic.
+			// It is also used for a limited proxy, to queue the connections above the limit.
+			if(isSecure(uri) || parallelism > 0) {
+				address = new InetSocketAddress(
+					InetAddress.getLoopbackAddress(),
+					Holder.OfProxyBridgePool.INSTANCE.getLocalPort(uri, parallelism)
+				);
+			} else {
+				address = socketAddressOf(uri);
 			}
 			
 			return List.of(new Proxy(Proxy.Type.HTTP, address));
@@ -199,45 +244,382 @@ public final class Transport {
 		}
 	}
 	
-	private static final class TLSProxyBridge implements AutoCloseable {
+	/**
+	 * Limits simultaneous connections to a proxy, the rest wait in order. HttpClient keeps
+	 * idle connections open, so an idle one is closed only when someone is waiting.
+	 */
+	private static final class ConnectionGate {
+		
+		static final long QUIET_NANOS = TimeUnit.MILLISECONDS.toNanos(500L);
+		/** Safety net for a stuck connection; one awaiting a response is slow, not idle. */
+		static final long AWAITING_RESPONSE_NANOS = TimeUnit.SECONDS.toNanos(30L);
+		
+		private final int limit;
+		private final Semaphore slots;
+		private final AtomicInteger waiting = new AtomicInteger();
+		private final Set<Link> idle = ConcurrentHashMap.newKeySet();
+		
+		ConnectionGate(int limit) {
+			this.limit = Math.max(0, limit);
+			this.slots = new Semaphore(this.limit, true);
+		}
+		
+		final boolean isBounded() {
+			return limit > 0;
+		}
+		
+		final void acquire(Link link) throws IOException, InterruptedException {
+			if(isBounded()) {
+				waiting.incrementAndGet();
+				
+				try {
+					// Unlike the untimed variant, this honors the fairness
+					if(!slots.tryAcquire(0L, TimeUnit.NANOSECONDS)) {
+						evictOneIdle();
+						slots.acquire();
+					}
+				} finally {
+					waiting.decrementAndGet();
+				}
+			}
+			
+			if(!link.hold()) {
+				if(isBounded()) slots.release();
+				throw new IOException("Connection closed while waiting for a slot");
+			}
+		}
+		
+		final void release(Link link, boolean held) {
+			idle.remove(link);
+			if(held && isBounded()) slots.release();
+		}
+		
+		final void idle(Link link) {
+			if(!isBounded()) return;
+			
+			link.flaggedIdle = true;
+			idle.add(link);
+			
+			// Either a waiter sees the flag, or this sees the waiter
+			if(link.isClosed() || waiting.get() > 0) {
+				if(idle.remove(link)) link.close();
+			}
+		}
+		
+		final void active(Link link) {
+			if(link.flaggedIdle) {
+				link.flaggedIdle = false;
+				idle.remove(link);
+			}
+		}
+		
+		private final void evictOneIdle() {
+			for(Link link : idle) {
+				if(idle.remove(link)) {
+					link.close();
+					return;
+				}
+			}
+		}
+	}
+	
+	/** State of one bridged connection, shared by both pumps. */
+	private static final class Link {
+		
+		private static final int NEW = 0;
+		private static final int HOLDING = 1;
+		private static final int CLOSED = 2;
+		
+		/** Smaller chunks sent to the proxy (e.g. HTTP/2 window updates) are not requests. */
+		private static final int CONTROL_CHUNK_MAX = 64;
+		
+		private final ConnectionGate gate;
+		private final Socket downstream;
+		private final DeferredOutputStream pending = new DeferredOutputStream();
+		private final AtomicInteger state = new AtomicInteger(NEW);
+		private final AtomicReference<Thread> connector = new AtomicReference<>();
+		
+		private volatile Socket upstream;
+		private volatile boolean awaitingResponse;
+		private volatile long lastActivity = System.nanoTime();
+		private volatile long lastRequest = lastActivity;
+		volatile boolean flaggedIdle;
+		
+		Link(ConnectionGate gate, Socket downstream) {
+			this.gate = gate;
+			this.downstream = downstream;
+		}
+		
+		/** The thread to interrupt when the link closes while waiting for a slot. */
+		final void connector(Thread thread) {
+			connector.set(thread);
+		}
+		
+		final void upstream(Socket upstream) {
+			this.upstream = upstream;
+			// Closed meanwhile, close() missed this socket
+			if(isClosed()) closeQuietly(upstream);
+		}
+		
+		final boolean hold() {
+			return state.compareAndSet(NEW, HOLDING);
+		}
+		
+		final boolean isClosed() {
+			return state.get() == CLOSED;
+		}
+		
+		final void established() {
+			long now = System.nanoTime();
+			lastActivity = now;
+			if(awaitingResponse) lastRequest = now; // Buffered while waiting
+		}
+		
+		final void attach(OutputStream out) throws IOException {
+			pending.attach(out);
+		}
+		
+		final void onRequest(int length) {
+			long now = System.nanoTime();
+			
+			if(length > CONTROL_CHUNK_MAX) {
+				lastRequest = now;
+				awaitingResponse = true;
+			}
+			
+			lastActivity = now;
+			gate.active(this);
+		}
+		
+		final void onResponse() {
+			awaitingResponse = false;
+			lastActivity = System.nanoTime();
+			gate.active(this);
+		}
+		
+		final long idleDeadline() {
+			return awaitingResponse
+						? lastRequest + ConnectionGate.AWAITING_RESPONSE_NANOS
+						: lastActivity + ConnectionGate.QUIET_NANOS;
+		}
+		
+		final void pumpFromClient() {
+			try {
+				InputStream in = downstream.getInputStream();
+				if(gate.isBounded()) in = new ClientInputStream(in, this);
+				in.transferTo(pending);
+			} catch(IOException ex) {
+				// One of the sides closed, ignore.
+			} finally {
+				// Also ends the wait when the client gives up
+				close();
+			}
+		}
+		
+		final void pumpFromServer() {
+			try {
+				Socket socket = upstream;
+				InputStream in = socket.getInputStream();
+				if(gate.isBounded()) in = new ServerInputStream(in, socket, this, gate);
+				in.transferTo(downstream.getOutputStream());
+			} catch(IOException ex) {
+				// One of the sides closed, ignore.
+			} finally {
+				close();
+			}
+		}
+		
+		final void close() {
+			int previous = state.getAndSet(CLOSED);
+			
+			if(previous == CLOSED) {
+				return;
+			}
+			
+			Thread thread = connector.getAndSet(null);
+			if(thread != null && previous == NEW) {
+				thread.interrupt();
+			}
+			
+			pending.close();
+			closeQuietly(downstream);
+			closeQuietly(upstream);
+			gate.release(this, previous == HOLDING);
+		}
+	}
+	
+	/** Buffers the data for the proxy until its connection is ready. */
+	private static final class DeferredOutputStream extends OutputStream {
+		
+		private static final int MAX_BUFFERED = 64 * 1024;
+		
+		private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+		private OutputStream target;
+		private boolean closed;
+		
+		@Override
+		public void write(int b) throws IOException {
+			write(new byte[] { (byte) b }, 0, 1);
+		}
+		
+		@Override
+		public void write(byte[] b, int off, int len) throws IOException {
+			OutputStream out;
+			
+			synchronized(this) {
+				while((out = target) == null) {
+					if(closed) {
+						throw new IOException("Closed");
+					}
+					
+					if(buffer.size() == 0 || buffer.size() + len <= MAX_BUFFERED) {
+						buffer.write(b, off, len);
+						return;
+					}
+					
+					// Buffer is full, pause reading from the client
+					try {
+						wait();
+					} catch(InterruptedException ex) {
+						Thread.currentThread().interrupt();
+						throw new InterruptedIOException();
+					}
+				}
+			}
+			
+			out.write(b, off, len);
+		}
+		
+		@Override
+		public void flush() throws IOException {
+			OutputStream out;
+			synchronized(this) { out = target; }
+			if(out != null) out.flush();
+		}
+		
+		synchronized void attach(OutputStream out) throws IOException {
+			if(closed) {
+				throw new IOException("Closed");
+			}
+			
+			buffer.writeTo(out);
+			buffer.reset();
+			target = out;
+			notifyAll();
+		}
+		
+		@Override
+		public synchronized void close() {
+			closed = true;
+			notifyAll();
+		}
+	}
+	
+	/** Reports the client's traffic to the link. */
+	private static final class ClientInputStream extends FilterInputStream {
+		
+		private final Link link;
+		
+		ClientInputStream(InputStream in, Link link) {
+			super(in);
+			this.link = link;
+		}
+		
+		@Override
+		public int read() throws IOException {
+			byte[] b = new byte[1];
+			return read(b, 0, 1) < 0 ? -1 : b[0] & 0xff;
+		}
+		
+		@Override
+		public int read(byte[] b, int off, int len) throws IOException {
+			int read = in.read(b, off, len);
+			if(read > 0) link.onRequest(read);
+			return read;
+		}
+	}
+	
+	/** Reports the proxy's traffic to the link, and its silence to the gate. */
+	private static final class ServerInputStream extends FilterInputStream {
+		
+		private final Socket socket;
+		private final Link link;
+		private final ConnectionGate gate;
+		private int armed = -1;
+		
+		ServerInputStream(InputStream in, Socket socket, Link link, ConnectionGate gate) {
+			super(in);
+			this.socket = socket;
+			this.link = link;
+			this.gate = gate;
+		}
+		
+		private final void arm(long nanos) throws IOException {
+			int millis = (int) Math.min(Math.max(1L, TimeUnit.NANOSECONDS.toMillis(nanos) + 1L), Integer.MAX_VALUE);
+			
+			if(millis != armed) {
+				socket.setSoTimeout(millis);
+				armed = millis;
+			}
+		}
+		
+		@Override
+		public int read() throws IOException {
+			byte[] b = new byte[1];
+			return read(b, 0, 1) < 0 ? -1 : b[0] & 0xff;
+		}
+		
+		@Override
+		public int read(byte[] b, int off, int len) throws IOException {
+			long wait = link.idleDeadline() - System.nanoTime();
+			
+			for(;;) {
+				if(wait <= 0L) {
+					gate.idle(link);
+					// Keep watching, a new request may follow
+					wait = ConnectionGate.AWAITING_RESPONSE_NANOS;
+				}
+				
+				arm(wait);
+				
+				try {
+					int read = in.read(b, off, len);
+					if(read > 0) link.onResponse();
+					return read;
+				} catch(SocketTimeoutException ex) {
+					// Client traffic may have moved the deadline
+					wait = link.idleDeadline() - System.nanoTime();
+				}
+			}
+		}
+	}
+	
+	private static abstract class ProxyBridge implements AutoCloseable {
+		
+		protected final String upstreamHost;
+		protected final int upstreamPort;
 		
 		private final ServerSocket server;
-		private final String upstreamHost;
-		private final int upstreamPort;
-		private final SSLSocketFactory sslSocketFactory;
-		
+		private final ConnectionGate gate;
 		private final ExecutorService executor;
 		private volatile boolean running = true;
 		private Thread serverThread;
 		
-		private TLSProxyBridge(
-			String upstreamHost,
-			int upstreamPort,
-			SSLSocketFactory sslSocketFactory
-		) throws IOException {
+		protected ProxyBridge(String upstreamHost, int upstreamPort, int parallelism) throws IOException {
 			this.upstreamHost = Objects.requireNonNull(upstreamHost);
 			this.upstreamPort = upstreamPort;
-			this.sslSocketFactory = Objects.requireNonNull(sslSocketFactory);
+			this.gate = new ConnectionGate(parallelism);
 			this.server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
 			this.executor = Executors.newCachedThreadPool(new BridgeThreadFactory());
 		}
 		
-		public static final TLSProxyBridge of(URI uri, SSLContext sslContext) throws IOException {
-			Objects.requireNonNull(uri);
-			Objects.requireNonNull(sslContext);
-			
-			TLSProxyBridge bridge = new TLSProxyBridge(
-				uri.getHost(),
-				portOf(uri),
-				sslContext.getSocketFactory()
-			);
-			
-			bridge.start();
-			return bridge;
+		/** Additional setup of the proxy connection, e.g. the TLS handshake. */
+		protected Socket secure(Socket socket) throws IOException {
+			return socket;
 		}
 		
-		private final void start() {
-			serverThread = new Thread(this::serverLoop, "Web.TLSProxyBridge.ServerThread-");
+		protected final void start() {
+			serverThread = new Thread(this::serverLoop, "Web.ProxyBridge.ServerThread-");
 			serverThread.setDaemon(true);
 			serverThread.start();
 		}
@@ -249,7 +631,7 @@ public final class Transport {
 					try {
 						executor.submit(() -> handleConnection(client));
 					} catch(RejectedExecutionException ex) {
-						close(client); // Shutting down
+						closeQuietly(client); // Shutting down
 					}
 				} catch(IOException ex) {
 					// Ignore
@@ -257,54 +639,59 @@ public final class Transport {
 			}
 		}
 		
+		private final Socket connectUpstream(Link link) throws IOException {
+			int timeout = (int) Math.min(Web.defaultConnectTimeout().toMillis(), Integer.MAX_VALUE);
+			Socket socket = new Socket();
+			link.upstream(socket); // Lets close() abort connecting
+			
+			socket.setTcpNoDelay(true);
+			socket.connect(new InetSocketAddress(upstreamHost, upstreamPort), timeout);
+			
+			socket.setSoTimeout(timeout); // Bounds the handshake
+			Socket secured = secure(socket);
+			link.upstream(secured);
+			secured.setSoTimeout(0);
+			
+			return secured;
+		}
+		
 		private final void handleConnection(Socket downstream) {
-			SSLSocket upstream = null;
+			Link link = new Link(gate, downstream);
+			link.connector(Thread.currentThread());
+			
 			try {
 				downstream.setTcpNoDelay(true);
-				upstream = (SSLSocket) sslSocketFactory.createSocket(upstreamHost, upstreamPort);
-				upstream.setTcpNoDelay(true); // Avoid Nagle + delayed ACK stalls
 				
-				// Enforce hostname verification against the proxy's certificate - raw SSLSocket
-				// doesn't do this by default.
-				SSLParameters params = upstream.getSSLParameters();
-				params.setEndpointIdentificationAlgorithm("HTTPS");
-				upstream.setSSLParameters(params);
+				// Read from the client right away to notice it giving up while queued
+				submitPump(link::pumpFromClient, link);
+				gate.acquire(link);
 				
-				upstream.startHandshake();
+				Socket upstream = connectUpstream(link);
+				link.established();
+				submitPump(link::pumpFromServer, link);
+				link.attach(upstream.getOutputStream());
+			} catch(InterruptedException ex) {
+				Thread.currentThread().interrupt();
+				link.close(); // Shutting down
 			} catch(IOException ex) {
-				close(downstream);
-				close(upstream);
-				return; // Setup failed, exit.
+				link.close(); // Setup failed, exit.
+			} finally {
+				link.connector(null);
 			}
-			
-			submitPump(downstream, upstream);
-			submitPump(upstream, downstream);
 		}
 		
-		private final void submitPump(Socket src, Socket dst) {
+		private final void submitPump(Runnable pump, Link link) {
 			try {
-				executor.submit(() -> {
-					try(Socket s = src; Socket d = dst) {
-						s.getInputStream().transferTo(d.getOutputStream());
-					} catch(IOException ex) {
-						// One of the sides closed, ignore.
-					}
-				});
+				executor.submit(pump);
 			} catch(RejectedExecutionException ex) {
-				close(src);
-				close(dst);
+				link.close();
 			}
-		}
-		
-		private final void close(Closeable closeable) {
-			if(closeable == null) return;
-			try { closeable.close(); } catch(IOException ex) {}
 		}
 		
 		@Override
 		public void close() {
 			running = false;
-			close(server);
+			closeQuietly(server);
 			executor.shutdownNow();
 			
 			if(serverThread != null) {
@@ -322,7 +709,7 @@ public final class Transport {
 		
 		private static final class BridgeThreadFactory implements ThreadFactory {
 			
-			private final String namePrefix = "Web.TLSProxyBridge.Thread-";
+			private final String namePrefix = "Web.ProxyBridge.Thread-";
 			private final AtomicInteger nextId = new AtomicInteger();
 			
 			@Override
@@ -335,46 +722,110 @@ public final class Transport {
 		}
 	}
 	
-	private static final class TLSProxyBridgePool implements AutoCloseable {
+	private static final class PlainProxyBridge extends ProxyBridge {
+		
+		private PlainProxyBridge(String upstreamHost, int upstreamPort, int parallelism) throws IOException {
+			super(upstreamHost, upstreamPort, parallelism);
+		}
+		
+		public static final PlainProxyBridge of(URI uri, int parallelism) throws IOException {
+			Objects.requireNonNull(uri);
+			
+			PlainProxyBridge bridge = new PlainProxyBridge(uri.getHost(), portOf(uri), parallelism);
+			bridge.start();
+			return bridge;
+		}
+	}
+	
+	private static final class TLSProxyBridge extends ProxyBridge {
+		
+		private final SSLSocketFactory sslSocketFactory;
+		
+		private TLSProxyBridge(
+			String upstreamHost,
+			int upstreamPort,
+			int parallelism,
+			SSLSocketFactory sslSocketFactory
+		) throws IOException {
+			super(upstreamHost, upstreamPort, parallelism);
+			this.sslSocketFactory = Objects.requireNonNull(sslSocketFactory);
+		}
+		
+		public static final TLSProxyBridge of(URI uri, int parallelism, SSLContext sslContext) throws IOException {
+			Objects.requireNonNull(uri);
+			Objects.requireNonNull(sslContext);
+			
+			TLSProxyBridge bridge = new TLSProxyBridge(
+				uri.getHost(),
+				portOf(uri),
+				parallelism,
+				sslContext.getSocketFactory()
+			);
+			
+			bridge.start();
+			return bridge;
+		}
+		
+		@Override
+		protected Socket secure(Socket socket) throws IOException {
+			SSLSocket upstream = (SSLSocket) sslSocketFactory.createSocket(socket, upstreamHost, upstreamPort, true);
+			
+			// Enforce hostname verification against the proxy's certificate - raw SSLSocket
+			// doesn't do this by default.
+			SSLParameters params = upstream.getSSLParameters();
+			params.setEndpointIdentificationAlgorithm("HTTPS");
+			upstream.setSSLParameters(params);
+			
+			upstream.startHandshake();
+			return upstream;
+		}
+	}
+	
+	private static final class ProxyBridgePool implements AutoCloseable {
 		
 		private final SSLContext sslContext;
-		private final Map<Key, TLSProxyBridge> bridges = new ConcurrentHashMap<>();
+		private final Map<Key, ProxyBridge> bridges = new ConcurrentHashMap<>();
 		
-		public TLSProxyBridgePool(SSLContext sslContext) {
+		public ProxyBridgePool(SSLContext sslContext) {
 			this.sslContext = Objects.requireNonNull(sslContext);
 		}
 		
-		private final TLSProxyBridge createBridge(Key key) {
+		private final ProxyBridge createBridge(Key key) {
 			return key.createBridge(sslContext);
 		}
 		
 		@Override
 		public void close() {
-			bridges.values().forEach(TLSProxyBridge::close);
+			bridges.values().forEach(ProxyBridge::close);
 			bridges.clear();
 		}
 		
-		public int getLocalPort(URI uri) {
-			return bridges.computeIfAbsent(Key.of(uri), this::createBridge).getLocalPort();
+		public int getLocalPort(URI uri, int parallelism) {
+			return bridges.computeIfAbsent(Key.of(uri, parallelism), this::createBridge).getLocalPort();
 		}
 		
 		private static final class Key {
 			
 			private final String key;
 			private final URI uri;
+			private final int parallelism;
 			
-			private Key(String key, URI uri) {
+			private Key(String key, URI uri, int parallelism) {
 				this.key = key;
 				this.uri = uri;
+				this.parallelism = parallelism;
 			}
 			
-			static final Key of(URI uri) {
-				return new Key(uri.getHost() + ":" + portOf(uri), uri);
+			static final Key of(URI uri, int parallelism) {
+				String key = uri.getScheme() + "://" + uri.getHost() + ":" + portOf(uri) + "#" + parallelism;
+				return new Key(key, uri, parallelism);
 			}
 			
-			final TLSProxyBridge createBridge(SSLContext sslContext) {
+			final ProxyBridge createBridge(SSLContext sslContext) {
 				try {
-					return TLSProxyBridge.of(uri, sslContext);
+					return isSecure(uri)
+								? TLSProxyBridge.of(uri, parallelism, sslContext)
+								: PlainProxyBridge.of(uri, parallelism);
 				} catch(IOException ex) {
 					throw new UncheckedIOException(ex);
 				}

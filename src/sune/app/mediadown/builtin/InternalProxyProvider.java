@@ -40,12 +40,15 @@ final class InternalProxyProvider implements ProxyProvider {
 	
 	static final class Factory implements ProxyProvider.Factory {
 		
+		/** The proxy allows only a single connection per client. */
+		private static final int PARALLELISM = 1;
+		
 		private static final ProxyConfiguration configurationOf(String countryCode) {
 			URI proxyUri = URI.create(String.format("https://%s.prx01.sune.cc", countryCode));
 			URI authUri  = URI.create(String.format("https://api.prx01.sune.cc/tokens/%s", countryCode));
 			
 			return new ProxyConfiguration(
-				Transport.proxySelectorOf(proxyUri, proxyUri),
+				Transport.proxySelectorOf(proxyUri, proxyUri, PARALLELISM),
 				new ProxyAuthenticator(authUri)
 			);
 		}

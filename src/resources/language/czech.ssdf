@@ -346,7 +346,8 @@
 				},
 				proxy: {
 					providerFactory: "Poskytovatel proxy",
-					allowFallback:   "Povolit připojení bez proxy"
+					allowFallback:   "Povolit připojení bez proxy",
+					parallelism:     "Maximální počet připojení k proxy (0 = neomezeno)"
 				},
 				plugins: {
 					autoUpdateCheck: "Automatická aktualizace pluginů"

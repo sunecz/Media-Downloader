@@ -73,6 +73,8 @@ public interface ApplicationConfigurationAccessor extends ConfigurationLocatable
 	public static final String PROPERTY_PROXY_PROVIDER_FACTORY = "proxy.providerFactory";
 	/** @since 00.02.09 */
 	public static final String PROPERTY_PROXY_ALLOW_FALLBACK = "proxy.allowFallback";
+	/** @since 00.02.09 */
+	public static final String PROPERTY_PROXY_PARALLELISM = "proxy.parallelism";
 	
 	Language language();
 	Theme theme();
@@ -113,6 +115,8 @@ public interface ApplicationConfigurationAccessor extends ConfigurationLocatable
 	ProxyProvider.Factory proxyProviderFactory();
 	/** @since 00.02.09 */
 	boolean proxyAllowFallback();
+	/** @since 00.02.09 */
+	int proxyParallelism();
 	
 	SSDCollection data();
 }
