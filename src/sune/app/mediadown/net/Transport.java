@@ -121,6 +121,30 @@ public final class Transport {
 					: selector;
 	}
 	
+	/** A selector whose proxy limits the number of simultaneous connections. */
+	public static interface ParallelismAware {
+
+		/** The effective limit, or {@link Transport#PARALLELISM_UNBOUNDED}. */
+		int parallelism();
+	}
+
+	/**
+	 * The number of simultaneous connections the proxy routing the request allows,
+	 * or {@link #PARALLELISM_UNBOUNDED}, also when the request is not proxied.
+	 */
+	public static final int proxyParallelismFor(Web.Request request) {
+		ProxyConfiguration configuration = ProxyManager.provider().router().route(request);
+
+		if(configuration == null) {
+			return PARALLELISM_UNBOUNDED;
+		}
+
+		ProxySelector selector = configuration.selector();
+		return selector instanceof ParallelismAware
+					? ((ParallelismAware) selector).parallelism()
+					: PARALLELISM_UNBOUNDED;
+	}
+
 	/** Connections above the {@code parallelism} limit of the proxy are queued, not rejected. */
 	public static final ProxySelector proxySelectorOf(URI uriForHttp, URI uriForHttps, int parallelism) {
 		return new CommonProxySelector(
@@ -223,7 +247,8 @@ public final class Transport {
 		}
 	}
 	
-	private static final class CommonProxySelector extends ProxySelector implements LongevityAware {
+	private static final class CommonProxySelector extends ProxySelector
+			implements LongevityAware, ParallelismAware {
 		
 		private static final List<Proxy> NO_PROXY_LIST = List.of(Proxy.NO_PROXY);
 		
@@ -243,6 +268,11 @@ public final class Transport {
 			this.listForHttps = resolveList(uriForHttps, parallelism, longevity);
 		}
 		
+		@Override
+		public int parallelism() {
+			return parallelism;
+		}
+
 		@Override
 		public CommonProxySelector withLongevity(Longevity longevity) {
 			return this.longevity == longevity
