@@ -373,7 +373,7 @@ public final class MediaDownloader {
 			@Override
 			public InitializationState run(Arguments args) {
 				int count = count(false);
-				if(!args.has("no-startup-gui")) {
+				if(!AppArguments.isNoGuiEnabled() && !AppArguments.isNoStartupGuiEnabled()) {
 					init(count);
 				}
 				return new InitializeConfiguration();
@@ -965,9 +965,22 @@ public final class MediaDownloader {
 		/** @since 00.02.09 */
 		private static final class InitializeGUIDefaults implements InitializationState {
 			
+			private final void doRun(Arguments args) throws Exception {
+				if(AppArguments.isNoGuiEnabled()) {
+					return; // Nothing to do
+				}
+				
+				initGUIDefaults();
+			}
+			
 			@Override
 			public InitializationState run(Arguments args) {
-				Ignore.callVoid(MediaDownloader::initGUIDefaults, MediaDownloader::error);
+				try {
+					doRun(args);
+				} catch(Exception ex) {
+					error(ex);
+				}
+				
 				return new RegisterWindows();
 			}
 		}
@@ -1148,6 +1161,10 @@ public final class MediaDownloader {
 			
 			@Override
 			public InitializationState run(Arguments args) {
+				if(AppArguments.isNoGuiEnabled()) {
+					return null; // Nothing to show
+				}
+				
 				FXUtils.thread(() -> {
 					window(MainWindow.NAME).show();
 					close();
@@ -1200,6 +1217,16 @@ public final class MediaDownloader {
 		}
 		
 		/** @since 00.02.09 */
+		public static final boolean isNoStartupGuiEnabled() {
+			return arguments.booleanValue("no-startup-gui");
+		}
+		
+		/** @since 00.02.09 */
+		public static final boolean isNoGuiEnabled() {
+			return arguments.booleanValue("no-gui");
+		}
+		
+		/** @since 00.02.09 */
 		public static final int localDevelopmentLevel() {
 			String level = arguments.stringValue("dev-level");
 			try { return LocalDevelopmentLevel.of(Integer.parseInt(level)); }
@@ -1245,6 +1272,10 @@ public final class MediaDownloader {
 	
 	/** @since 00.02.09 */
 	private static final boolean showUpdateDialog() {
+		if(AppArguments.isNoGuiEnabled()) {
+			return false; // Cannot ask
+		}
+		
 		return FXUtils.fxTaskValue(() -> {
 			Translation tr = translation().getTranslation("dialogs.update_available");
 			return Dialog.showPrompt(tr.getSingle("title"), tr.getSingle("text"));
@@ -2338,6 +2369,11 @@ public final class MediaDownloader {
 	}
 	
 	private static final void registerPlugins() {
+		// For IDE level and higher, the plugins are already loaded, skip their registration
+		if(AppArguments.localDevelopmentLevel() >= AppArguments.LocalDevelopmentLevel.IDE) {
+			return; // Nothing to do
+		}
+		
 		Path dir = NIO.localPath(BASE_RESOURCE, "plugin");
 		
 		// Ignore, if no such folder exists
@@ -2535,6 +2571,11 @@ public final class MediaDownloader {
 	
 	public static final void close() {
 		dispose();
+		
+		if(AppArguments.isNoGuiEnabled()) {
+			return; // FX was never started
+		}
+		
 		// Ensure that all FX stuff is run in the FX thread
 		FXUtils.thread(FXUtils::exit);
 	}
