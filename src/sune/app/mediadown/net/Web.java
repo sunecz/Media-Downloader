@@ -205,6 +205,7 @@ public final class Web {
 			private final Transport.ProxyConfiguration proxyConfiguration;
 			private final Transport.Longevity longevity;
 			private final HttpClient.Builder clientBuilder;
+			private final int hash;
 			
 			private Key(
 				Redirect redirect,
@@ -215,6 +216,7 @@ public final class Web {
 				this.proxyConfiguration = proxyConfiguration;
 				this.longevity = longevity;
 				this.clientBuilder = createClientBuilder();
+				this.hash = Objects.hash(redirect, proxyConfiguration, longevity);
 			}
 			
 			static Key of(
@@ -284,7 +286,7 @@ public final class Web {
 			
 			@Override
 			public int hashCode() {
-				return Objects.hash(redirect, proxyConfiguration, longevity);
+				return hash;
 			}
 			
 			@Override
