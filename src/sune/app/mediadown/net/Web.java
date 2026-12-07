@@ -170,8 +170,8 @@ public final class Web {
 		private final Map<Key, HttpClient> clients = new ConcurrentHashMap<>();
 		private final Map<Transport.ProxyConfiguration, Key[]> keys = new ConcurrentHashMap<>();
 		
-		public HttpClient httpClientFor(Request request) {
-			return clients.computeIfAbsent(Key.of(request, keys), Key::createClient);
+		public HttpClient httpClientFor(Request request, Transport.Longevity longevity) {
+			return clients.computeIfAbsent(Key.of(request, longevity, keys), Key::createClient);
 		}
 		
 		public HttpClient defaultHttpClientFor(Request request) {
@@ -187,9 +187,9 @@ public final class Web {
 			
 			private static final class RedirectOnly {
 				
-				static final Key NEVER  = new Key(Redirect.NEVER,  null);
-				static final Key ALWAYS = new Key(Redirect.ALWAYS, null);
-				static final Key NORMAL = new Key(Redirect.NORMAL, null);
+				static final Key NEVER  = new Key(Redirect.NEVER,  null, Transport.Longevity.DEFAULT);
+				static final Key ALWAYS = new Key(Redirect.ALWAYS, null, Transport.Longevity.DEFAULT);
+				static final Key NORMAL = new Key(Redirect.NORMAL, null, Transport.Longevity.DEFAULT);
 				
 				static Key of(Redirect redirect) {
 					switch(redirect) {
@@ -203,15 +203,25 @@ public final class Web {
 			
 			private final Redirect redirect;
 			private final Transport.ProxyConfiguration proxyConfiguration;
+			private final Transport.Longevity longevity;
 			private final HttpClient.Builder clientBuilder;
 			
-			private Key(Redirect redirect, Transport.ProxyConfiguration proxyConfiguration) {
+			private Key(
+				Redirect redirect,
+				Transport.ProxyConfiguration proxyConfiguration,
+				Transport.Longevity longevity
+			) {
 				this.redirect = redirect;
 				this.proxyConfiguration = proxyConfiguration;
+				this.longevity = longevity;
 				this.clientBuilder = createClientBuilder();
 			}
 			
-			static Key of(Request request, Map<Transport.ProxyConfiguration, Key[]> cache) {
+			static Key of(
+				Request request,
+				Transport.Longevity longevity,
+				Map<Transport.ProxyConfiguration, Key[]> cache
+			) {
 				Redirect redirect = request.followRedirects();
 				Transport.ProxyConfiguration proxyConfiguration
 					= Transport.ProxyManager.provider().router().route(request);
@@ -220,17 +230,22 @@ public final class Web {
 					return RedirectOnly.of(redirect); // Optimization
 				}
 				
+				// Without longevity support, all longevities share the same clients
+				if(!(proxyConfiguration.selector() instanceof Transport.LongevityAware)) {
+					longevity = Transport.Longevity.DEFAULT;
+				}
+				
 				Key[] keys = cache.computeIfAbsent(
 					proxyConfiguration,
-					(c) -> new Key[Redirect.values().length]
+					(c) -> new Key[Transport.Longevity.values().length * Redirect.values().length]
 				);
 				
-				int index = redirect.ordinal();
+				int index = longevity.ordinal() * Redirect.values().length + redirect.ordinal();
 				Key key = keys[index];
 				
 				// Racing threads may both create the key. That is fine, keys are immutable and equal.
 				if(key == null) {
-					keys[index] = key = new Key(redirect, proxyConfiguration);
+					keys[index] = key = new Key(redirect, proxyConfiguration, longevity);
 				}
 				
 				return key;
@@ -250,7 +265,7 @@ public final class Web {
 				
 				if(proxyConfiguration != null) {
 					ProxySelector selector;
-					if((selector = proxyConfiguration.selector()) != null) {
+					if((selector = Transport.proxySelectorFor(proxyConfiguration.selector(), longevity)) != null) {
 						builder = builder.proxy(selector);
 					}
 					
@@ -269,19 +284,22 @@ public final class Web {
 			
 			@Override
 			public int hashCode() {
-				return Objects.hash(redirect, proxyConfiguration);
+				return Objects.hash(redirect, proxyConfiguration, longevity);
 			}
 			
 			@Override
 			public boolean equals(Object obj) {
 				if(!(obj instanceof Key)) return false;
 				Key other = (Key) obj;
-				return redirect == other.redirect && Objects.equals(proxyConfiguration, other.proxyConfiguration);
+				return redirect == other.redirect
+						&& Objects.equals(proxyConfiguration, other.proxyConfiguration)
+						&& longevity == other.longevity;
 			}
 			
 			@Override
 			public String toString() {
-				return "Web.Client.Key[redirect=" + redirect + ", proxyConfiguration=" + proxyConfiguration + "]";
+				return "Web.Client.Key[redirect=" + redirect + ", proxyConfiguration=" + proxyConfiguration
+							+ ", longevity=" + longevity + "]";
 			}
 		}
 	}
@@ -299,7 +317,12 @@ public final class Web {
 	}
 	
 	private static final HttpClient httpClientFor(Request request) {
-		return Holder.OfClient.INSTANCE.httpClientFor(request);
+		return httpClientFor(request, Transport.Longevity.DEFAULT);
+	}
+	
+	/** @since 00.02.09 */
+	private static final HttpClient httpClientFor(Request request, Transport.Longevity longevity) {
+		return Holder.OfClient.INSTANCE.httpClientFor(request, longevity);
 	}
 	
 	/** @since 00.02.09 */
@@ -569,7 +592,8 @@ public final class Web {
 		int retryInternalAttempt,
 		int retryExternalAttempt
 	) throws Exception {
-		HttpClient client = httpClientFor(request);
+		// Stays open and quiet, let a limited proxy evict other connections first
+		HttpClient client = httpClientFor(request, Transport.Longevity.LONG);
 		HttpClient defaultClient;
 		
 		do {

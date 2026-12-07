@@ -19,6 +19,8 @@ import java.net.SocketAddress;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -96,12 +98,36 @@ public final class Transport {
 		return Math.min(proxy, app);
 	}
 	
+	/** Expected lifetime of a connection. A limited proxy evicts shorter-lived ones first. */
+	public static enum Longevity {
+		
+		DEFAULT,
+		/** Stays open and is quiet most of the time, e.g. a WebSocket. */
+		LONG;
+	}
+	
+	/** A selector that can route connections of a given longevity differently. */
+	public static interface LongevityAware {
+		
+		/** The same proxy (and limit) for the given longevity. */
+		ProxySelector withLongevity(Longevity longevity);
+	}
+	
+	/** The selector for the given longevity, the same one if it is not {@link LongevityAware}. */
+	public static final ProxySelector proxySelectorFor(ProxySelector selector, Longevity longevity) {
+		Objects.requireNonNull(longevity);
+		return selector instanceof LongevityAware
+					? ((LongevityAware) selector).withLongevity(longevity)
+					: selector;
+	}
+	
 	/** Connections above the {@code parallelism} limit of the proxy are queued, not rejected. */
 	public static final ProxySelector proxySelectorOf(URI uriForHttp, URI uriForHttps, int parallelism) {
 		return new CommonProxySelector(
 			uriForHttp,
 			uriForHttps,
-			effectiveParallelism(parallelism, maxProxyParallelism)
+			effectiveParallelism(parallelism, maxProxyParallelism),
+			Longevity.DEFAULT
 		);
 	}
 	
@@ -197,19 +223,34 @@ public final class Transport {
 		}
 	}
 	
-	private static final class CommonProxySelector extends ProxySelector {
+	private static final class CommonProxySelector extends ProxySelector implements LongevityAware {
 		
 		private static final List<Proxy> NO_PROXY_LIST = List.of(Proxy.NO_PROXY);
 		
+		private final URI uriForHttp;
+		private final URI uriForHttps;
+		private final int parallelism;
+		private final Longevity longevity;
 		private final List<Proxy> listForHttp;
 		private final List<Proxy> listForHttps;
 		
-		CommonProxySelector(URI uriForHttp, URI uriForHttps, int parallelism) {
-			this.listForHttp  = resolveList(Objects.requireNonNull(uriForHttp), parallelism);
-			this.listForHttps = resolveList(Objects.requireNonNull(uriForHttps), parallelism);
+		CommonProxySelector(URI uriForHttp, URI uriForHttps, int parallelism, Longevity longevity) {
+			this.uriForHttp   = Objects.requireNonNull(uriForHttp);
+			this.uriForHttps  = Objects.requireNonNull(uriForHttps);
+			this.parallelism  = parallelism;
+			this.longevity    = Objects.requireNonNull(longevity);
+			this.listForHttp  = resolveList(uriForHttp, parallelism, longevity);
+			this.listForHttps = resolveList(uriForHttps, parallelism, longevity);
 		}
 		
-		private static final List<Proxy> resolveList(URI uri, int parallelism) {
+		@Override
+		public CommonProxySelector withLongevity(Longevity longevity) {
+			return this.longevity == longevity
+						? this
+						: new CommonProxySelector(uriForHttp, uriForHttps, parallelism, longevity);
+		}
+		
+		private static final List<Proxy> resolveList(URI uri, int parallelism, Longevity longevity) {
 			InetSocketAddress address;
 			
 			// Java's HttpClient doesn't support TLS proxy. The workaround is to route
@@ -220,7 +261,7 @@ public final class Transport {
 			if(isSecure(uri) || parallelism > 0) {
 				address = new InetSocketAddress(
 					InetAddress.getLoopbackAddress(),
-					Holder.OfProxyBridgePool.INSTANCE.getLocalPort(uri, parallelism)
+					Holder.OfProxyBridgePool.INSTANCE.getLocalPort(uri, parallelism, longevity)
 				);
 			} else {
 				address = socketAddressOf(uri);
@@ -253,6 +294,8 @@ public final class Transport {
 		static final long QUIET_NANOS = TimeUnit.MILLISECONDS.toNanos(500L);
 		/** Safety net for a stuck connection; one awaiting a response is slow, not idle. */
 		static final long AWAITING_RESPONSE_NANOS = TimeUnit.SECONDS.toNanos(30L);
+		/** Idle time before a non-default link may be evicted, so waiters cannot starve. */
+		static final long LONG_GRACE_NANOS = TimeUnit.SECONDS.toNanos(10L);
 		
 		private final int limit;
 		private final Semaphore slots;
@@ -297,12 +340,19 @@ public final class Transport {
 		final void idle(Link link) {
 			if(!isBounded()) return;
 			
-			link.flaggedIdle = true;
+			if(!link.flaggedIdle) {
+				link.idleSince = System.nanoTime();
+				link.flaggedIdle = true;
+			}
+			
 			idle.add(link);
 			
 			// Either a waiter sees the flag, or this sees the waiter
-			if(link.isClosed() || waiting.get() > 0) {
-				if(idle.remove(link)) link.close();
+			if(link.isClosed()) {
+				idle.remove(link);
+			} else if(waiting.get() > 0) {
+				// Possibly a different link
+				evictOneIdle();
 			}
 		}
 		
@@ -313,12 +363,37 @@ public final class Transport {
 			}
 		}
 		
-		private final void evictOneIdle() {
-			for(Link link : idle) {
-				if(idle.remove(link)) {
-					link.close();
-					return;
+		private static final boolean isEvictable(Link link, long now) {
+			return link.longevity() == Longevity.DEFAULT
+						|| now - link.idleSince >= LONG_GRACE_NANOS;
+		}
+		
+		/** Shorter longevity first, then the least recently active. */
+		private static final boolean isEvictedBefore(Link a, Link b) {
+			int result = a.longevity().compareTo(b.longevity());
+			return result != 0 ? result < 0 : a.lastActivity() - b.lastActivity() < 0L;
+		}
+		
+		private final boolean evictOneIdle() {
+			for(;;) {
+				long now = System.nanoTime();
+				Link victim = null;
+				
+				for(Link link : idle) {
+					if(!isEvictable(link, now)) continue;
+					if(victim == null || isEvictedBefore(link, victim)) victim = link;
 				}
+				
+				if(victim == null) {
+					return false;
+				}
+				
+				if(idle.remove(victim)) {
+					victim.close();
+					return true;
+				}
+				
+				// Lost the race, retry
 			}
 		}
 	}
@@ -335,6 +410,7 @@ public final class Transport {
 		
 		private final ConnectionGate gate;
 		private final Socket downstream;
+		private final Longevity longevity;
 		private final DeferredOutputStream pending = new DeferredOutputStream();
 		private final AtomicInteger state = new AtomicInteger(NEW);
 		private final AtomicReference<Thread> connector = new AtomicReference<>();
@@ -344,10 +420,28 @@ public final class Transport {
 		private volatile long lastActivity = System.nanoTime();
 		private volatile long lastRequest = lastActivity;
 		volatile boolean flaggedIdle;
+		/** Valid only while {@link #flaggedIdle}. */
+		volatile long idleSince;
 		
-		Link(ConnectionGate gate, Socket downstream) {
+		Link(ConnectionGate gate, Socket downstream, Longevity longevity) {
 			this.gate = gate;
 			this.downstream = downstream;
+			this.longevity = longevity;
+		}
+		
+		final Longevity longevity() {
+			return longevity;
+		}
+		
+		final long lastActivity() {
+			return lastActivity;
+		}
+		
+		/** Delay before checking again whether the idle link has become evictable. */
+		final long idleRecheckNanos() {
+			return longevity == Longevity.DEFAULT
+						? ConnectionGate.AWAITING_RESPONSE_NANOS
+						: ConnectionGate.LONG_GRACE_NANOS;
 		}
 		
 		/** The thread to interrupt when the link closes while waiting for a slot. */
@@ -576,8 +670,8 @@ public final class Transport {
 			for(;;) {
 				if(wait <= 0L) {
 					gate.idle(link);
-					// Keep watching, a new request may follow
-					wait = ConnectionGate.AWAITING_RESPONSE_NANOS;
+					// Keep watching, a request may follow or the grace period may end
+					wait = link.idleRecheckNanos();
 				}
 				
 				arm(wait);
@@ -599,17 +693,18 @@ public final class Transport {
 		protected final String upstreamHost;
 		protected final int upstreamPort;
 		
-		private final ServerSocket server;
+		// A port per longevity, created on demand, sharing the gate. The longevity can't be read
+		// from the tunneled TLS, so the client chooses it by port.
+		private final Map<Longevity, ServerSocket> servers = new EnumMap<>(Longevity.class);
+		private final List<Thread> serverThreads = new ArrayList<>();
 		private final ConnectionGate gate;
 		private final ExecutorService executor;
 		private volatile boolean running = true;
-		private Thread serverThread;
 		
 		protected ProxyBridge(String upstreamHost, int upstreamPort, int parallelism) throws IOException {
 			this.upstreamHost = Objects.requireNonNull(upstreamHost);
 			this.upstreamPort = upstreamPort;
 			this.gate = new ConnectionGate(parallelism);
-			this.server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
 			this.executor = Executors.newCachedThreadPool(new BridgeThreadFactory());
 		}
 		
@@ -618,18 +713,45 @@ public final class Transport {
 			return socket;
 		}
 		
-		protected final void start() {
-			serverThread = new Thread(this::serverLoop, "Web.ProxyBridge.ServerThread-");
-			serverThread.setDaemon(true);
-			serverThread.start();
+		protected final void start() throws IOException {
+			try {
+				listen(Longevity.DEFAULT);
+			} catch(IOException ex) {
+				close();
+				throw ex;
+			}
 		}
 		
-		private final void serverLoop() {
+		private final synchronized ServerSocket listen(Longevity longevity) throws IOException {
+			ServerSocket server = servers.get(longevity);
+			
+			if(server == null) {
+				if(!running) {
+					throw new IOException("Closed");
+				}
+				
+				server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+				servers.put(longevity, server);
+				
+				ServerSocket serverRef = server;
+				Thread thread = new Thread(
+					() -> serverLoop(serverRef, longevity),
+					"Web.ProxyBridge.ServerThread-" + longevity
+				);
+				thread.setDaemon(true);
+				thread.start();
+				serverThreads.add(thread);
+			}
+			
+			return server;
+		}
+		
+		private final void serverLoop(ServerSocket server, Longevity longevity) {
 			while(running) {
 				try {
 					Socket client = server.accept();
 					try {
-						executor.submit(() -> handleConnection(client));
+						executor.submit(() -> handleConnection(client, longevity));
 					} catch(RejectedExecutionException ex) {
 						closeQuietly(client); // Shutting down
 					}
@@ -655,8 +777,8 @@ public final class Transport {
 			return secured;
 		}
 		
-		private final void handleConnection(Socket downstream) {
-			Link link = new Link(gate, downstream);
+		private final void handleConnection(Socket downstream, Longevity longevity) {
+			Link link = new Link(gate, downstream, longevity);
 			link.connector(Thread.currentThread());
 			
 			try {
@@ -690,21 +812,31 @@ public final class Transport {
 		
 		@Override
 		public void close() {
-			running = false;
-			closeQuietly(server);
+			List<Thread> threads;
+			
+			synchronized(this) {
+				running = false;
+				servers.values().forEach(Transport::closeQuietly);
+				threads = List.copyOf(serverThreads);
+			}
+			
 			executor.shutdownNow();
 			
-			if(serverThread != null) {
+			for(Thread thread : threads) {
 				try {
-					serverThread.join(Duration.ofSeconds(5).toMillis());
+					thread.join(Duration.ofSeconds(5).toMillis());
 				} catch(InterruptedException ex) {
 					Thread.currentThread().interrupt();
 				}
 			}
 		}
 		
-		public int getLocalPort() {
-			return server.getLocalPort();
+		public int getLocalPort(Longevity longevity) {
+			try {
+				return listen(longevity).getLocalPort();
+			} catch(IOException ex) {
+				throw new UncheckedIOException(ex);
+			}
 		}
 		
 		private static final class BridgeThreadFactory implements ThreadFactory {
@@ -800,8 +932,8 @@ public final class Transport {
 			bridges.clear();
 		}
 		
-		public int getLocalPort(URI uri, int parallelism) {
-			return bridges.computeIfAbsent(Key.of(uri, parallelism), this::createBridge).getLocalPort();
+		public int getLocalPort(URI uri, int parallelism, Longevity longevity) {
+			return bridges.computeIfAbsent(Key.of(uri, parallelism), this::createBridge).getLocalPort(longevity);
 		}
 		
 		private static final class Key {
