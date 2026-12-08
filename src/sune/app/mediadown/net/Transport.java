@@ -324,8 +324,8 @@ public final class Transport {
 		static final long QUIET_NANOS = TimeUnit.MILLISECONDS.toNanos(500L);
 		/** Safety net for a stuck connection; one awaiting a response is slow, not idle. */
 		static final long AWAITING_RESPONSE_NANOS = TimeUnit.SECONDS.toNanos(30L);
-		/** Idle time before a non-default link may be evicted, so waiters cannot starve. */
-		static final long LONG_GRACE_NANOS = TimeUnit.SECONDS.toNanos(10L);
+		/** Idle time before a non-default link may be evicted; below the connect timeout of a waiter. */
+		static final long LONG_GRACE_NANOS = TimeUnit.SECONDS.toNanos(2L);
 		
 		private final int limit;
 		private final Semaphore slots;
