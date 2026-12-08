@@ -118,7 +118,12 @@ final class InternalProxyProvider implements ProxyProvider {
 				static final HttpClient INSTANCE = create();
 				
 				private static HttpClient create() {
-					ExecutorService executor = Executors.newSingleThreadExecutor();
+					ExecutorService executor = Executors.newSingleThreadExecutor((r) -> {
+						Thread thread = new Thread(r, "InternalProxyProvider.TokenThread");
+						// Daemon thread, so that it does not keep the JVM alive
+						thread.setDaemon(true);
+						return thread;
+					});
 					Disposables.add(executor::shutdownNow);
 					
 					return (
