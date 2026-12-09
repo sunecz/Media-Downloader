@@ -28,6 +28,7 @@ import sune.app.mediadown.event.Event;
 import sune.app.mediadown.event.EventRegistry;
 import sune.app.mediadown.event.Listener;
 import sune.app.mediadown.event.PluginLoaderEvent;
+import sune.app.mediadown.exception.PluginDependencyException;
 import sune.app.mediadown.language.Language;
 import sune.app.mediadown.language.Translation;
 import sune.app.mediadown.plugin.PluginMemory.MemoryFile;
@@ -265,7 +266,7 @@ final class DefaultPluginLoader implements PluginLoader {
 					reason = "is part of a circular dependency";
 				}
 				
-				throw new IllegalStateException(
+				throw new PluginDependencyException(
 					"Unresolved dependency " + dependency + ": plugin '" + dependency.name() + "' " + reason
 				);
 			}
@@ -274,7 +275,7 @@ final class DefaultPluginLoader implements PluginLoader {
 			Version version = Version.of(loadedVersion);
 			
 			if(version == Version.UNKNOWN || !dependency.matches(version)) {
-				throw new IllegalStateException(
+				throw new PluginDependencyException(
 					"Unresolved dependency " + dependency + ": found version " + loadedVersion
 				);
 			}

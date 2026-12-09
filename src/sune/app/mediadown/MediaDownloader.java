@@ -59,6 +59,7 @@ import sune.app.mediadown.event.DownloadEvent;
 import sune.app.mediadown.event.LibraryEvent;
 import sune.app.mediadown.event.PluginLoaderEvent;
 import sune.app.mediadown.event.tracker.TrackerManager;
+import sune.app.mediadown.exception.PluginDependencyException;
 import sune.app.mediadown.exception.TranslatableException;
 import sune.app.mediadown.gui.Dialog;
 import sune.app.mediadown.gui.GUI.CredentialsRegistry;
@@ -1021,6 +1022,8 @@ public final class MediaDownloader {
 				registerPlugins();
 				updateTotal(true);
 				
+				Map<PluginFile, Exception> errors = new HashMap<>();
+				
 				Plugins.addEventListener(PluginLoaderEvent.LOADING, (plugin) -> {
 					setText("Loading plugin " + plugin.getPlugin().instance().name() + "...");
 				});
@@ -1029,23 +1032,35 @@ public final class MediaDownloader {
 					update("Loading plugin " + pair.a.getPlugin().instance().name() + "... " + (pair.b ? "done" : "error"));
 				});
 				
-				Plugins.addEventListener(PluginLoaderEvent.NOT_LOADED, (plugins) -> {
-					String text = "Cannot load plugins (" + plugins.size() + ")";
-					StringBuilder content = new StringBuilder();
-					
-					for(PluginFile plugin : plugins) {
-						content.append(plugin.getPlugin().instance().name());
-						content.append(" (");
-						content.append(plugin.getPath());
-						content.append(")\n");
-					}
-					
-					errorWithContent(text, content.toString());
+				// Collect the errors and show them all at once, after all plugins have been processed
+				Plugins.addEventListener(PluginLoaderEvent.ERROR_LOAD, (pair) -> {
+					errors.put(pair.a, pair.b);
 				});
 				
-				Plugins.addEventListener(PluginLoaderEvent.ERROR_LOAD, (pair) -> {
-					String message = String.format("Cannot load plugin: %s", pair.a.getPlugin().instance().name());
-					error(new IllegalStateException(message, pair.b));
+				Plugins.addEventListener(PluginLoaderEvent.NOT_LOADED, (plugins) -> {
+					String text = "Cannot load plugins (" + plugins.size() + ")";
+					StringBuilder summary = new StringBuilder();
+					StringBuilder details = new StringBuilder();
+					
+					for(PluginFile plugin : plugins) {
+						String name = plugin.getPlugin().instance().name();
+						Exception exception = errors.get(plugin);
+						
+						summary.append(name);
+						summary.append(" (");
+						summary.append(plugin.getPath());
+						summary.append(")\n\t");
+						summary.append(pluginErrorReason(exception));
+						summary.append("\n");
+						
+						// Unresolved dependencies are self-explanatory, a stack trace would be just noise
+						if(exception != null && !(exception instanceof PluginDependencyException)) {
+							details.append("\n--- ").append(name).append(" ---\n");
+							details.append(Utils.throwableToString(exception));
+						}
+					}
+					
+					errorWithContent(text, summary.append(details).toString());
 				});
 				
 				Plugins.addEventListener(PluginLoaderEvent.ERROR_DISPOSE, (pair) -> {
@@ -1055,6 +1070,17 @@ public final class MediaDownloader {
 				
 				Ignore.callVoid(Plugins::loadAll, MediaDownloader::error);
 				return new FinalizeConfiguration();
+			}
+			
+			/** @since 00.02.09 */
+			private static final String pluginErrorReason(Exception exception) {
+				// Plugins that fail without an exception are skipped because their file is missing
+				if(exception == null) {
+					return "The plugin file does not exist";
+				}
+				
+				String message = exception.getMessage();
+				return message != null ? message : exception.getClass().getName();
 			}
 			
 			@Override public String getTitle() { return "Initializing plugins..."; }
