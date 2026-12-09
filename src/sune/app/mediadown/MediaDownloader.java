@@ -1201,6 +1201,8 @@ public final class MediaDownloader {
 	/** @since 00.02.08 */
 	public static final class AppArguments {
 		
+		private static final Regex REGEX_LIST_SEPARATOR = Regex.of("\\s*,\\s*");
+		
 		private AppArguments() {
 		}
 		
@@ -1224,6 +1226,20 @@ public final class MediaDownloader {
 		/** @since 00.02.09 */
 		public static final boolean isNoGuiEnabled() {
 			return arguments.booleanValue("no-gui");
+		}
+		
+		/** @since 00.02.09 */
+		public static final List<String> onlyPlugins() {
+			String raw = arguments.stringValue("only-plugins");
+			
+			if(raw == null) {
+				return null; // Return null, otherwise indistinguishable from actual empty list
+			}
+			
+			return REGEX_LIST_SEPARATOR.splitAsStream(raw)
+						.map(String::trim)
+						.filter(Predicate.not(String::isEmpty))
+						.collect(Collectors.toList());
 		}
 		
 		/** @since 00.02.09 */
@@ -2369,9 +2385,10 @@ public final class MediaDownloader {
 	}
 	
 	private static final void registerPlugins() {
-		// For IDE level and higher, the plugins are already loaded, skip their registration
-		if(AppArguments.localDevelopmentLevel() >= AppArguments.LocalDevelopmentLevel.IDE) {
-			return; // Nothing to do
+		List<String> onlyPlugins = AppArguments.onlyPlugins();
+		
+		if(onlyPlugins != null && onlyPlugins.isEmpty()) {
+			return; // No plugins should be loaded
 		}
 		
 		Path dir = NIO.localPath(BASE_RESOURCE, "plugin");
@@ -2381,7 +2398,7 @@ public final class MediaDownloader {
 		
 		// Find and register all the plugins
 		try {
-			Files.walk(dir)
+			Stream<PluginFile> plugins = Files.walk(dir)
 				// Filter out only the files
 				.filter((p) -> {
 					return NIO.isRegularFile(p)
@@ -2423,9 +2440,21 @@ public final class MediaDownloader {
 					// Cannot load, will be filtered out
 					return null;
 				})
-				.filter(Objects::nonNull)
-				// Add the plugin to the list, so it will be loaded
-				.forEach(Plugins::add);
+				.filter(Objects::nonNull);
+			
+			// The value of null (default) allows all plugins (no filter)
+			if(onlyPlugins != null && !onlyPlugins.isEmpty()) {
+				Set<String> allowed = onlyPlugins.stream()
+					.map((s) -> s.toLowerCase(Locale.ROOT))
+					.collect(Collectors.toUnmodifiableSet());
+				
+				plugins = plugins.filter(
+					(f) -> allowed.contains(f.getPlugin().instance().name().toLowerCase(Locale.ROOT))
+				);
+			}
+			
+			// Add the plugin to the list, so it will be loaded
+			plugins.forEachOrdered(Plugins::add);
 		} catch(Exception ex) {
 			error(ex);
 		}
