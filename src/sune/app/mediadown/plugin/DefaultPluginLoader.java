@@ -12,8 +12,11 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BinaryOperator;
 import java.util.zip.ZipEntry;
@@ -28,6 +31,7 @@ import sune.app.mediadown.event.PluginLoaderEvent;
 import sune.app.mediadown.language.Language;
 import sune.app.mediadown.language.Translation;
 import sune.app.mediadown.plugin.PluginMemory.MemoryFile;
+import sune.app.mediadown.update.Version;
 import sune.app.mediadown.util.NIO;
 import sune.app.mediadown.util.Pair;
 import sune.app.mediadown.util.Utils;
@@ -41,7 +45,7 @@ import sune.util.ssdf2.SSDF;
 // Package-private
 final class DefaultPluginLoader implements PluginLoader {
 	
-	private final Set<PluginFile> loadedPlugins = new LinkedHashSet<>();
+	private final Map<String, PluginFile> loadedPlugins = new LinkedHashMap<>();
 	private final EventRegistry<PluginLoaderEvent> eventRegistry = new EventRegistry<>();
 	
 	// Allow package-only instantiation
@@ -218,6 +222,65 @@ final class DefaultPluginLoader implements PluginLoader {
 		eventRegistry.call(event, value);
 	}
 	
+	/** @since 00.02.09 */
+	private static final Collection<String> dependencyNames(Plugin plugin) {
+		List<String> names = new ArrayList<>();
+		
+		for(String specification : plugin.dependencies()) {
+			String name = PluginDependencies.nameOf(specification);
+			
+			if(name != null) {
+				names.add(name);
+			}
+		}
+		
+		return names;
+	}
+	
+	/** @since 00.02.09 */
+	private static final PluginFile findByName(Collection<PluginFile> plugins, String name) {
+		for(PluginFile plugin : plugins) {
+			if(plugin.getPlugin().instance().name().equals(name)) {
+				return plugin;
+			}
+		}
+		
+		return null;
+	}
+	
+	/** @since 00.02.09 */
+	private final void checkDependencies(Plugin plugin, Collection<PluginFile> all, Set<PluginFile> attempted) {
+		for(PluginDependencies.Dependency dependency : PluginDependencies.parse(plugin.dependencies())) {
+			PluginFile loaded = loadedPlugins.get(dependency.name());
+			
+			if(loaded == null) {
+				PluginFile candidate = findByName(all, dependency.name());
+				String reason;
+				
+				if(candidate == null) {
+					reason = "is not available";
+				} else if(attempted.contains(candidate)) {
+					reason = "could not be loaded";
+				} else {
+					reason = "is part of a circular dependency";
+				}
+				
+				throw new IllegalStateException(
+					"Unresolved dependency " + dependency + ": plugin '" + dependency.name() + "' " + reason
+				);
+			}
+			
+			String loadedVersion = loaded.getPlugin().instance().version();
+			Version version = Version.of(loadedVersion);
+			
+			if(version == Version.UNKNOWN || !dependency.matches(version)) {
+				throw new IllegalStateException(
+					"Unresolved dependency " + dependency + ": found version " + loadedVersion
+				);
+			}
+		}
+	}
+	
 	@Override
 	public final void load(Collection<PluginFile> plugins) throws Exception {
 		if(plugins == null) {
@@ -226,8 +289,15 @@ final class DefaultPluginLoader implements PluginLoader {
 		
 		ClassLoader loader = ClassLoader.getSystemClassLoader();
 		Set<PluginFile> cannotLoad = new LinkedHashSet<>();
+		Set<PluginFile> attempted = new HashSet<>();
 		
-		for(PluginFile plugin : plugins) {
+		List<PluginFile> ordered = PluginDependencies.sort(
+			List.copyOf(plugins),
+			(p) -> p.getPlugin().instance().name(),
+			(p) -> dependencyNames(p.getPlugin().instance())
+		);
+		
+		for(PluginFile plugin : ordered) {
 			call(PluginLoaderEvent.LOADING, plugin);
 			
 			PluginLoaderContext.setContext(plugin);
@@ -246,6 +316,12 @@ final class DefaultPluginLoader implements PluginLoader {
 				if(moduleName.isEmpty()) {
 					moduleName = annPlugin.name().replace('_', '.');
 				}
+				
+				if(loadedPlugins.containsKey(annPlugin.name())) {
+					throw new IllegalStateException("Plugin '" + annPlugin.name() + "' is already loaded");
+				}
+				
+				checkDependencies(annPlugin, plugins, attempted);
 				
 				// Check for bootstrap plugin
 				AnnotatedClass<PluginBootstrap> bootstrap = plugin.getPluginBootstrap();
@@ -267,10 +343,12 @@ final class DefaultPluginLoader implements PluginLoader {
 				initPluginMemory(plugin);
 				initPluginInstance(plugin);
 				initPlugin(plugin);
-				loaded = loadedPlugins.add(plugin);
+				loadedPlugins.put(annPlugin.name(), plugin);
+				loaded = true;
 			} catch(Exception ex) {
 				call(PluginLoaderEvent.ERROR_LOAD, new Pair<>(plugin, ex));
 			} finally {
+				attempted.add(plugin);
 				call(PluginLoaderEvent.LOADED, new Pair<>(plugin, loaded));
 				
 				if(!loaded) {
@@ -288,7 +366,11 @@ final class DefaultPluginLoader implements PluginLoader {
 	
 	@Override
 	public final void dispose() throws Exception {
-		for(PluginFile plugin : loadedPlugins) {
+		// Dispose in reverse order, so that dependents are processed before their dependencies
+		List<PluginFile> reversed = new ArrayList<>(loadedPlugins.values());
+		Collections.reverse(reversed);
+		
+		for(PluginFile plugin : reversed) {
 			try {
 				dispose(plugin);
 			} catch(Exception ex) {
@@ -309,7 +391,7 @@ final class DefaultPluginLoader implements PluginLoader {
 	
 	@Override
 	public final Collection<PluginFile> getLoadedPlugins() {
-		return Collections.unmodifiableCollection(loadedPlugins);
+		return Collections.unmodifiableCollection(loadedPlugins.values());
 	}
 	
 	private static final class ClearableGrowableMemory extends GrowableMemory {
