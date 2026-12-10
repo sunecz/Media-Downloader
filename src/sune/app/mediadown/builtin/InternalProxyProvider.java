@@ -40,8 +40,8 @@ final class InternalProxyProvider implements ProxyProvider {
 	
 	static final class Factory implements ProxyProvider.Factory {
 		
-		/** The proxy allows only a single connection per client. */
-		private static final int PARALLELISM = 1;
+		/** The proxy allows only two connections per client. */
+		private static final int PARALLELISM = 2;
 		
 		private static final ProxyConfiguration configurationOf(String countryCode) {
 			URI proxyUri = URI.create(String.format("https://%s.prx01.sune.cc", countryCode));
