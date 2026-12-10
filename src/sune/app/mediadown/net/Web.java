@@ -318,13 +318,11 @@ public final class Web {
 		return Holder.OfRequestBuilder.INSTANCE.copy();
 	}
 	
-	private static final HttpClient httpClientFor(Request request) {
-		return httpClientFor(request, Transport.Longevity.DEFAULT);
-	}
-	
 	/** @since 00.02.09 */
-	private static final HttpClient httpClientFor(Request request, Transport.Longevity longevity) {
-		return Holder.OfClient.INSTANCE.httpClientFor(request, longevity);
+	private static final HttpClient httpClientFor(Request request, Transport.Longevity fallback) {
+		return Holder.OfClient.INSTANCE.httpClientFor(
+			request, request.hint(Hint.LONGEVITY).orElse(fallback)
+		);
 	}
 	
 	/** @since 00.02.09 */
@@ -411,7 +409,7 @@ public final class Web {
 		int retryInternalAttempt,
 		int retryExternalAttempt
 	) throws Exception {
-		HttpClient client = httpClientFor(request);
+		HttpClient client = httpClientFor(request, Transport.Longevity.DEFAULT);
 		HttpClient defaultClient;
 		
 		do {
@@ -1515,6 +1513,8 @@ public final class Web {
 	public static final class Hint {
 		
 		public static final Key<Geolocation> GEOLOCATION = Key.of("geolocation", Geolocation.class);
+		/** Expected lifetime of the connection. If not set, it is {@code DEFAULT}, or {@code LONG} for a WebSocket. */
+		public static final Key<Transport.Longevity> LONGEVITY = Key.of("longevity", Transport.Longevity.class);
 		
 		private Hint() { throw new AssertionError("No instances"); }
 		
