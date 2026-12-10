@@ -98,6 +98,11 @@
 	-fx-background-insets: 0, 0 0 1 0;
 }
 
+.table-view:focused > .virtual-flow > .clipped-container > .sheet > .table-row-cell:focused .hyperlink,
+.tree-table-view:focused > .virtual-flow > .clipped-container > .sheet > .tree-table-row-cell:focused .hyperlink {
+	-fx-text-fill: rgb(255, 255, 255);
+}
+
 .button:focused, .combo-box:focused, .toggle-button:focused {
 	-fx-background-color: -fx-shadow-highlight-color, -fx-outer-border, -fx-inner-border, -fx-body-color;
 	-fx-background-insets: 0 0 -1 0, 0, 1, 2;
