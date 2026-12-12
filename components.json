@@ -1,0 +1,46 @@
+[
+  {
+    "name": "application",
+    "version": "0.2.9-dev.27.alpha.3",
+    "filename": "media-downloader.jar",
+    "dependencies": [
+      "jre:>=11.0.26+9",
+      "ffmpeg:>=7.0,<=7.2",
+      "windows@pssuspend:>=1.08",
+      "infomas-asl:>=3.0.6-dev.0+local",
+      "jsoup:>=1.11.3",
+      "sune-memory:>=2.0.3",
+      "sune-process-api:>=2.2.3",
+      "sune-utils-load:>=4.0.0",
+      "plugin.drm:<=${version_base}",
+      "plugin.downloader.smf:<=${version_base}",
+      "plugin.downloader.wms:<=${version_base}",
+      "plugin.drm_engine.ceskatelevize:<=${version_base}",
+      "plugin.drm_engine.iprima:<=${version_base}",
+      "plugin.drm_engine.markizavoyo:<=${version_base}",
+      "plugin.drm_engine.novaplus:<=${version_base}",
+      "plugin.drm_engine.novavoyo:<=${version_base}",
+      "plugin.drm_engine.sledovanitv:<=${version_base}",
+      "plugin.media_engine.ceskatelevize:<=${version_base}",
+      "plugin.media_engine.iprima:<=${version_base}",
+      "plugin.media_engine.jojplay:<=${version_base}",
+      "plugin.media_engine.markizaplus:<=${version_base}",
+      "plugin.media_engine.markizavoyo:<=${version_base}",
+      "plugin.media_engine.novaplus:<=${version_base}",
+      "plugin.media_engine.novavoyo:<=${version_base}",
+      "plugin.media_engine.streamcz:<=${version_base}",
+      "plugin.media_engine.tncz:<=${version_base}",
+      "plugin.media_engine.tvautosalon:<=${version_base}",
+      "plugin.media_engine.tvbarrandov:<=${version_base}",
+      "plugin.media_engine.tvprimadoma:<=${version_base}",
+      "plugin.server.direct:<=${version_base}",
+      "plugin.server.html5:<=${version_base}",
+      "plugin.server.rtvs:<=${version_base}",
+      "plugin.server.sledovanitv:<=${version_base}",
+      "plugin.server.youtube:<=${version_base}"
+    ],
+    "inputs": [
+      "build/media-downloader.jar"
+    ]
+  }
+]
