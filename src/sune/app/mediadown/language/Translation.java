@@ -42,11 +42,11 @@ public final class Translation {
 	}
 	
 	public final boolean hasSingle(String name) {
-		return data.hasObject(name);
+		return has(name) && data.get(name).isObject();
 	}
 	
 	public final boolean hasCollection(String name) {
-		return data.hasCollection(name);
+		return has(name) && data.get(name).isCollection();
 	}
 	
 	public final Translation getTranslation(String name) {
