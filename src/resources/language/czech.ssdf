@@ -330,24 +330,51 @@
 				language:                   "Jazyk",
 				theme:                      "Vzhled",
 				autoUpdateCheck:            "Automatická aktualizace",
-				acceleratedDownload:        "Počet vláken na jedno stahování",
+				acceleratedDownload: {
+					title:       "Počet vláken na jedno stahování",
+					description: "Počet vláken použitých pro každé souběžné stahování."
+				},
 				parallelDownloads:          "Maximální počet souběžných stahování",
-				parallelConversions:        "Maximální počet souběžných konverzí",
-				computeStreamSize:          "Vypočítat velikost datového proudu",
-				requestConnectTimeout:      "Časový limit požadavku pro připojení",
-				requestReadTimeout:         "Časový limit požadavku pro čtení",
-				checkResourcesIntegrity:    "Kontrola integrity",
+				parallelConversions: {
+					title:       "Maximální počet souběžných konverzí",
+					description: "Vyšší hodnoty více zatěžují procesor a disk."
+				},
+				computeStreamSize: {
+					title:       "Vypočítat velikost datového proudu",
+					description: "Před stahováním zjistí přesnou celkovou velikost, což zpozdí jeho začátek."
+				},
+				requestConnectTimeout: {
+					title:       "Časový limit požadavku pro připojení",
+					description: "Doba čekání na navázání spojení se serverem, v milisekundách."
+				},
+				requestReadTimeout: {
+					title:       "Časový limit požadavku pro čtení",
+					description: "Doba čekání na data od serveru, v milisekundách."
+				},
+				checkResourcesIntegrity: {
+					title:       "Kontrola integrity",
+					description: "Při každé kontrole aktualizací ověří všechny nainstalované soubory a obnoví poškozené. "
+					           + "Pomalejší; po aktualizaci se provádí vždy."
+				},
 				autoEnableClipboardWatcher: "Automaticky aktivovat Sledování schránky",
 				conversionProvider:         "Poskytovatel konverzí",
 				checkMessagesOnStartup:     "Kontrolovat zprávy při spuštění",
 				update: {
 					channel:    "Kanál aktualizací",
-					registries: "Zdroje aktualizací"
+					registries: {
+						title:       "Zdroje aktualizací",
+						description: "Adresy, ze kterých se stahují aktualizace. Přidávejte jen důvěryhodné."
+					}
 				},
 				proxy: {
 					providerFactory: "Poskytovatel proxy",
 					allowFallback:   "Povolit připojení bez proxy",
-					parallelism:     "Maximální počet připojení k proxy (0 = neomezeno)"
+					parallelism: {
+						title:       "Maximální počet připojení k proxy",
+						description: "Omezuje, kolik připojení může být přes proxy otevřeno současně. "
+						           + "Použije se nižší z této hodnoty a limitu zvoleného poskytovatele proxy. "
+						           + "0 = aplikace žádný limit nenastavuje."
+					}
 				},
 				plugins: {
 					autoUpdateCheck: "Automatická aktualizace pluginů"

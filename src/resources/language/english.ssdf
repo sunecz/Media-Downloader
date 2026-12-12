@@ -330,24 +330,51 @@
 				language:                   "Language",
 				theme:                      "Theme",
 				autoUpdateCheck:            "Automatic updates",
-				acceleratedDownload:        "Threads count per single download",
+				acceleratedDownload: {
+					title:       "Threads count per single download",
+					description: "Number of threads used for each parallel download."
+				},
 				parallelDownloads:          "Maximum number of parallel downloads",
-				parallelConversions:        "Maximum number of parallel conversions",
-				computeStreamSize:          "Compute data stream size",
-				requestConnectTimeout:      "Request connect timeout",
-				requestReadTimeout:         "Request read timeout",
-				checkResourcesIntegrity:    "Check integrity",
+				parallelConversions: {
+					title:       "Maximum number of parallel conversions",
+					description: "Higher values put more load on the CPU and disk."
+				},
+				computeStreamSize: {
+					title:       "Compute data stream size",
+					description: "Finds the exact total size before downloading, which delays the start."
+				},
+				requestConnectTimeout: {
+					title:       "Request connect timeout",
+					description: "Time to wait for a server connection, in milliseconds."
+				},
+				requestReadTimeout: {
+					title:       "Request read timeout",
+					description: "Time to wait for data from a server, in milliseconds."
+				},
+				checkResourcesIntegrity: {
+					title:       "Check integrity",
+					description: "Verifies all installed files on each update check and restores damaged ones. "
+					           + "Slower; always done after an update."
+				},
 				autoEnableClipboardWatcher: "Automatically enable the Clipboard watcher",
 				conversionProvider:         "Conversion provider",
 				checkMessagesOnStartup:     "Check messages on startup",
 				update: {
 					channel:    "Update channel",
-					registries: "Update sources"
+					registries: {
+						title:       "Update sources",
+						description: "Addresses that updates are downloaded from. Add only trusted ones."
+					}
 				},
 				proxy: {
 					providerFactory: "Proxy provider",
 					allowFallback:   "Allow connecting without proxy",
-					parallelism:     "Maximum number of proxy connections (0 = unlimited)"
+					parallelism: {
+						title:       "Maximum number of proxy connections",
+						description: "Limits how many connections can be open through the proxy at the same time. "
+						           + "The lower of this value and the limit of the selected proxy provider is used. "
+						           + "0 = no limit set by the application."
+					}
 				},
 				plugins: {
 					autoUpdateCheck: "Automatic plugin updates"
