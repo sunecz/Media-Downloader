@@ -48,3 +48,4 @@ To specify a target, run `ant TARGET`, where `TARGET` is any of the target names
 - Component registry: https://github.com/sunecz/Media-Downloader-Component-Registry
 - Data indexer: https://github.com/sunecz/Media-Downloader-Index
 - Data indexer API: https://github.com/sunecz/Media-Downloader-Index-API
+- Internal proxy: https://github.com/sunecz/Media-Downloader-Proxy
