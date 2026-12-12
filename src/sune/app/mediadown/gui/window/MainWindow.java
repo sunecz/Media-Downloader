@@ -57,8 +57,8 @@ import sune.app.mediadown.gui.GUI;
 import sune.app.mediadown.gui.ProgressWindow;
 import sune.app.mediadown.gui.ProgressWindow.ProgressAction;
 import sune.app.mediadown.gui.ProgressWindow.ProgressContext;
-import sune.app.mediadown.gui.clipboard.ClipboardUtils;
 import sune.app.mediadown.gui.Window;
+import sune.app.mediadown.gui.clipboard.ClipboardUtils;
 import sune.app.mediadown.gui.control.PipelineTableView;
 import sune.app.mediadown.gui.control.PipelineTableView.ColumnFactory;
 import sune.app.mediadown.gui.control.PipelineTableView.ContextMenuItem;
@@ -349,6 +349,7 @@ public final class MainWindow extends Window<BorderPane> {
 		showMessagesAsync();
 		maybeAutoEnableClipboardWatcher();
 	}
+	
 	
 	/** @since 00.02.02 */
 	private final boolean showMessages() {
@@ -972,7 +973,9 @@ public final class MainWindow extends Window<BorderPane> {
 		
 		public final void submit(ProgressAction action) {
 			progressWindow = ProgressWindow.submitAction(MainWindow.this, action);
-			FXUtils.thread(progressWindow::showAndWait);
+			// Show it right away, so that the main window does not visibly change its focus state later;
+			// do not wait for it, since a nested event loop would block the caller
+			progressWindow.showIfNeeded();
 		}
 		
 		public final void terminate() {

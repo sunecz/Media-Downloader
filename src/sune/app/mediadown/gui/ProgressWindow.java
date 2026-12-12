@@ -7,6 +7,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import javafx.animation.AnimationTimer;
 import javafx.geometry.Insets;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
@@ -28,6 +29,7 @@ import sune.app.mediadown.gui.util.FXUtils;
 public class ProgressWindow extends Window<StackPane> {
 	
 	private static final String WINDOW_NAME = "progress";
+	private static final int REVEAL_FRAMES = 3;
 	
 	private static ProgressWindow instance;
 	
@@ -35,6 +37,9 @@ public class ProgressWindow extends Window<StackPane> {
 	private final ExecutorService executor = Threads.Pools.newFixed(1);
 	
 	private final ProgressContext context;
+	
+	private final AnimationTimer revealTimer;
+	private int revealFrames;
 	
 	private Stage parent;
 	private VBox boxContent;
@@ -75,9 +80,26 @@ public class ProgressWindow extends Window<StackPane> {
 		VBox.setMargin(progressBar, new Insets(10.0, 0, 10.0, 0));
 		setOnCloseRequest(this::cancelActions);
 		setResizable(false);
-		FXUtils.onWindowShow(this, () -> {
-			if(parent != null) {
-				FXUtils.centerWindow(this, parent);
+		
+		// Keep the window invisible until its first frames are rendered, to avoid showing an unpainted window
+		setOpacity(0.0);
+		revealTimer = new AnimationTimer() {
+			
+			@Override
+			public void handle(long now) {
+				if(++revealFrames >= REVEAL_FRAMES) {
+					stop();
+					setOpacity(1.0);
+				}
+			}
+		};
+		showingProperty().addListener((o, ov, nv) -> {
+			if(nv) {
+				revealFrames = 0;
+				revealTimer.start();
+			} else {
+				revealTimer.stop();
+				setOpacity(0.0);
 			}
 		});
 		context = new ProgressContext() {
@@ -124,12 +146,30 @@ public class ProgressWindow extends Window<StackPane> {
 			running.add(action);
 		}
 		
+		// Ensure the window is visible
+		showIfNeeded();
+	}
+	
+	/** @since 00.02.09 */
+	public final void showIfNeeded() {
 		FXUtils.thread(() -> {
 			if(!isShowing()) {
-				// Ensure the window is visible
+				// Position the window before showing, since moving a shown window is not reliable on Linux
+				centerBeforeShow();
 				show();
 			}
 		});
+	}
+	
+	/** @since 00.02.09 */
+	private final void centerBeforeShow() {
+		if(parent == null) {
+			return;
+		}
+		
+		// Window size is not known before showing, use the scene size
+		setX(parent.getX() + (parent.getWidth() - scene.getWidth()) * 0.5);
+		setY(parent.getY() + (parent.getHeight() - scene.getHeight()) * 0.5);
 	}
 	
 	private final void runningAction_remove(InternalAction action) {
