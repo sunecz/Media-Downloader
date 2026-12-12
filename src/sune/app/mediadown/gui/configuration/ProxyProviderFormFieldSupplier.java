@@ -2,6 +2,9 @@ package sune.app.mediadown.gui.configuration;
 
 import static sune.app.mediadown.gui.window.ConfigurationWindow.localValueTranslator;
 
+import java.util.Comparator;
+import java.util.stream.Collectors;
+
 import javafx.scene.Node;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
@@ -48,7 +51,9 @@ public class ProxyProviderFormFieldSupplier implements FormFieldSupplier {
 				property,
 				name,
 				title,
-				ProxyManager.factories(),
+				ProxyManager.factories().stream()
+					.sorted(Comparator.comparing(ProxyProvider.Factory::name))
+					.collect(Collectors.toList()),
 				ValueTransformer.of(
 					ProxyManager::factory,
 					ProxyProvider.Factory::name,

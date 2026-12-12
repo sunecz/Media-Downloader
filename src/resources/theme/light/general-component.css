@@ -95,9 +95,14 @@
 	-fx-background-insets: 0, 0 0 1 0;
 }
 
-.table-view:focused > .virtual-flow > .clipped-container > .sheet > .table-row-cell:focused .hyperlink,
-.tree-table-view:focused > .virtual-flow > .clipped-container > .sheet > .tree-table-row-cell:focused .hyperlink {
+.table-view:focused > .virtual-flow > .clipped-container > .sheet > .table-row-cell:selected .hyperlink,
+.tree-table-view:focused > .virtual-flow > .clipped-container > .sheet > .tree-table-row-cell:selected .hyperlink {
 	-fx-text-fill: rgb(255, 255, 255);
+}
+
+.table-view > .virtual-flow > .clipped-container > .sheet > .table-row-cell:selected .hyperlink,
+.tree-table-view > .virtual-flow > .clipped-container > .sheet > .tree-table-row-cell:selected .hyperlink {
+	-fx-text-fill: -fx-accent;
 }
 
 .button:focused, .combo-box:focused, .toggle-button:focused {

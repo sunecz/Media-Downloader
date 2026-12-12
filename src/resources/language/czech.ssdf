@@ -410,9 +410,9 @@
 				},
 				proxy: {
 					providerFactory: {
-						none:     "None",
-						global:   "Global",
-						internal: "Internal"
+						none:     "Žádný",
+						global:   "Globální",
+						internal: "Interní (experimentální)"
 					}
 				}
 			}

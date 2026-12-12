@@ -412,7 +412,7 @@
 					providerFactory: {
 						none:     "None",
 						global:   "Global",
-						internal: "Internal"
+						internal: "Internal (experimental)"
 					}
 				}
 			}

@@ -1,6 +1,6 @@
 {
 	name: "light",
-	version: "10",
+	version: "11",
 	title: {
 		eng: "Light",
 		ces: "Světlý"

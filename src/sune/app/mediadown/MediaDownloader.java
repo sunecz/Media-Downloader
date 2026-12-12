@@ -2251,6 +2251,7 @@ public final class MediaDownloader {
 			ApplicationConfiguration.GROUP_DOWNLOAD,
 			ApplicationConfiguration.GROUP_CONVERSION,
 			ApplicationConfiguration.GROUP_NAMING,
+			ApplicationConfiguration.GROUP_PROXY,
 			ApplicationConfiguration.GROUP_PLUGINS
 		);
 		// Built-in form fields
