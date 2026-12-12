@@ -1,7 +1,9 @@
 package sune.app.mediadown.gui;
 
+import java.util.Arrays;
 import java.util.Objects;
 
+import javafx.animation.AnimationTimer;
 import javafx.collections.ListChangeListener;
 import javafx.collections.ListChangeListener.Change;
 import javafx.collections.ObservableList;
@@ -47,16 +49,25 @@ public class DraggableWindow<T extends Pane> extends Window<StackPane> {
 	private double posX;
 	private double posY;
 	
+	private static final int STABLE_FRAMES = 3;
+	private static final int MAX_UNSTABLE_FRAMES = 60;
+	
+	private AnimationTimer revealTimer;
+	private boolean layoutDone;
+	private int stableFrames;
+	private int unstableFrames;
+	private double[] lastGeometry;
+	
 	public DraggableWindow(String winName, T content, double width, double height, Paint paint) {
 		super(winName, new StackPane(), width, height, paint);
 		initWindow(content);
 	}
-
+	
 	public DraggableWindow(String winName, T content, double width, double height) {
 		super(winName, new StackPane(), width, height);
 		initWindow(content);
 	}
-
+	
 	public DraggableWindow(String winName, T content) {
 		super(winName, new StackPane());
 		initWindow(content);
@@ -109,14 +120,103 @@ public class DraggableWindow<T extends Pane> extends Window<StackPane> {
 		pane.getStyleClass().add("draggable-window-pane");
 		setResizable(true);
 		
-		FXUtils.onWindowShow(this, () -> {
-			double outerHeight = getHeight();
-			double innerHeight = wrapper.getHeight() + OUTER_INSETS.getTop() + OUTER_INSETS.getBottom();
+		// Keep the window invisible until it is sized and positioned to avoid visible jumps;
+		// the stage opacity also hides the unpainted (black) window before the first frame
+		pane.setOpacity(0.0);
+		setOpacity(0.0);
+		
+		revealTimer = new AnimationTimer() {
 			
-			if(outerHeight < innerHeight) {
-				setHeight(innerHeight);
+			@Override
+			public void handle(long now) {
+				stabilizeStep();
 			}
+		};
+		
+		showingProperty().addListener((o, ov, nv) -> {
+			if(!nv) {
+				revealTimer.stop();
+				pane.setOpacity(0.0);
+				setOpacity(0.0);
+				return;
+			}
+			
+			layoutDone = false;
+			stableFrames = 0;
+			unstableFrames = 0;
+			lastGeometry = null;
+			revealTimer.start();
+			// Show listeners may be slow, so wait for the first layout before counting frames
+			FXUtils.oncePostLayout(scene, () -> layoutDone = true);
 		});
+	}
+	
+	@Override
+	public void show(Stage parent) {
+		centerBeforeShow(parent);
+		super.show(parent);
+	}
+	
+	@Override
+	public void showAndWait(Stage parent) {
+		centerBeforeShow(parent);
+		super.showAndWait(parent);
+	}
+	
+	/** @since 00.02.09 */
+	private final void centerBeforeShow(Stage parent) {
+		// Moving an already shown window is not reliable on Linux, so position it before showing
+		if(parent == null || isShowing()) {
+			return;
+		}
+		
+		// Window size is not known before showing, use the scene size
+		double w = Double.isNaN(getWidth()) ? scene.getWidth() : getWidth();
+		double h = Double.isNaN(getHeight()) ? scene.getHeight() : getHeight();
+		setX(parent.getX() + (parent.getWidth() - w) * 0.5);
+		setY(parent.getY() + (parent.getHeight() - h) * 0.5 - 4.0);
+	}
+	
+	/** @since 00.02.09 */
+	private final void stabilizeStep() {
+		if(!layoutDone) {
+			return;
+		}
+		
+		growToFitContent();
+		
+		double[] geometry = {
+			getX(), getY(), getWidth(), getHeight(), getMinWidth(), getMinHeight(),
+			scene.getWidth(), scene.getHeight(), wrapper.getWidth(), wrapper.getHeight()
+		};
+		
+		if(Arrays.equals(geometry, lastGeometry)) {
+			++stableFrames;
+		} else {
+			stableFrames = 0;
+			++unstableFrames;
+		}
+		
+		lastGeometry = geometry;
+		
+		// Never keep the window hidden forever, if the geometry keeps changing
+		if(stableFrames >= STABLE_FRAMES || unstableFrames >= MAX_UNSTABLE_FRAMES) {
+			revealTimer.stop();
+			pane.setOpacity(1.0);
+			setOpacity(1.0);
+		}
+	}
+	
+	/** @since 00.02.09 */
+	private final void growToFitContent() {
+		double outerHeight = getHeight();
+		double innerHeight = wrapper.getHeight() + OUTER_INSETS.getTop() + OUTER_INSETS.getBottom();
+		
+		if(outerHeight < innerHeight) {
+			// Keep the window centered, since it was positioned using the old height
+			setY(getY() - (innerHeight - outerHeight) * 0.5);
+			setHeight(innerHeight);
+		}
 	}
 	
 	private final void windowClose() {
