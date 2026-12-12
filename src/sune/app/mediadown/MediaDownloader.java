@@ -37,6 +37,7 @@ import java.util.TreeSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -61,6 +62,7 @@ import sune.app.mediadown.event.PluginLoaderEvent;
 import sune.app.mediadown.event.tracker.TrackerManager;
 import sune.app.mediadown.exception.PluginDependencyException;
 import sune.app.mediadown.exception.TranslatableException;
+import sune.app.mediadown.exception.UncheckedException;
 import sune.app.mediadown.gui.Dialog;
 import sune.app.mediadown.gui.GUI.CredentialsRegistry;
 import sune.app.mediadown.gui.GUI.CredentialsRegistry.CredentialsEntry;
@@ -106,7 +108,6 @@ import sune.app.mediadown.registry.ResourceNamedRegistry;
 import sune.app.mediadown.registry.ResourceNamedRegistry.ResourceRegistryEntry;
 import sune.app.mediadown.resource.ExternalResources;
 import sune.app.mediadown.resource.Extractable;
-import sune.app.mediadown.resource.InputStreamResolver;
 import sune.app.mediadown.resource.InternalURLProtocols;
 import sune.app.mediadown.resource.ResourceRegistry;
 import sune.app.mediadown.theme.Theme;
@@ -122,6 +123,7 @@ import sune.app.mediadown.update.Manifest;
 import sune.app.mediadown.update.PathTranslatingArtifactDownloader;
 import sune.app.mediadown.update.PathTranslator;
 import sune.app.mediadown.update.Version;
+import sune.app.mediadown.util.CheckedConsumer;
 import sune.app.mediadown.util.CheckedFunction;
 import sune.app.mediadown.util.CheckedRunnable;
 import sune.app.mediadown.util.MathUtils;
@@ -164,14 +166,26 @@ public final class MediaDownloader {
 	private static Version previousVersion = VERSION;
 	
 	private static final AtomicBoolean isDisposed = new AtomicBoolean();
-	private static final String BASE_RESOURCE = "/resources/";
 	
-	private static final InputStream stream(String base, String path) {
-		return MediaDownloader.class.getResourceAsStream(base + path);
+	/** @since 00.02.09 */
+	private static final InputStream resourceStream(String path) {
+		return MediaDownloader.class.getResourceAsStream('/' + Common.resourcesName() + '/' + path);
 	}
 	
 	private static final Image icon(String path) {
-		return new Image(MediaDownloader.class.getResourceAsStream("/resources/icon/" + path));
+		return resourceStreamAction("icon/" + path, Image::new);
+	}
+	
+	/** @since 00.02.09 */
+	private static final <T> T resourceStreamAction(String path, CheckedFunction<InputStream, T> action) {
+		try(InputStream s = resourceStream(path)) { return action.apply(s); }
+		catch(Exception ex) { throw new UncheckedException(ex); }
+	}
+	
+	/** @since 00.02.09 */
+	private static final void resourceStreamActionVoid(String path, CheckedConsumer<InputStream> action) {
+		try(InputStream s = resourceStream(path)) { action.accept(s); }
+		catch(Exception ex) { throw new UncheckedException(ex); }
 	}
 	
 	/** @since 00.02.09 */
@@ -183,6 +197,7 @@ public final class MediaDownloader {
 		public static final String newJarName() { return "media-downloader-new.jar"; }
 		public static final String oldJreName() { return "jre"; }
 		public static final String newJreName() { return "jre-new"; }
+		public static final String resourcesName() { return "resources"; }
 		public static final String manifestName() { return "resources/manifest.json"; }
 		public static final String deletedIndexName() { return "resources/.deleted"; }
 		public static final String configurationName() { return "resources/config/application.ssdf"; }
@@ -191,6 +206,7 @@ public final class MediaDownloader {
 		public static final Path newJarPath() { return rootPath().resolve(newJarName()); }
 		public static final Path oldJrePath() { return rootPath().resolve(oldJreName()); }
 		public static final Path newJrePath() { return rootPath().resolve(newJreName()); }
+		public static final Path resourcesPath() { return rootPath().resolve(resourcesName()); }
 		public static final Path manifestPath() { return rootPath().resolve(manifestName()); }
 		public static final Path deletedIndexPath() { return rootPath().resolve(deletedIndexName()); }
 		public static final Path configurationPath() { return rootPath().resolve(configurationName()); }
@@ -900,6 +916,7 @@ public final class MediaDownloader {
 			
 			@Override
 			public InitializationState run(Arguments args) {
+				updateOutdatedResources();
 				updateResourcesIfVersionChanged();
 				return new CleanUpDeletedPaths();
 			}
@@ -1448,7 +1465,7 @@ public final class MediaDownloader {
 			}
 			
 			// Move the application configuration file if it exists on the old path
-			Path configPathOld = NIO.localPath(BASE_RESOURCE).resolve("configuration.ssdf");
+			Path configPathOld = Common.resourcesPath().resolve("configuration.ssdf");
 			if(NIO.exists(configPathOld)) {
 				try {
 					if(!NIO.exists(configPath)) NIO.move  (configPathOld, configPath);
@@ -1487,18 +1504,19 @@ public final class MediaDownloader {
 			}
 		}
 		
-		private static final void language(Language current, boolean force) {
-			InputStream stream = stream(BASE_RESOURCE, "language/" + current.name() + ".ssdf");
-			if(stream == null) return; // Language does not exist internally
+		private static final Language language(Language current, boolean force) {
+			InputStream s = resourceStream("language/" + current.name() + ".ssdf");
+			if(s == null) return null; // Language does not exist internally
 			
-			try {
-				Path pathLanguage = NIO.localPath(BASE_RESOURCE).resolve(current.path());
+			try(InputStream stream = s) {
+				Path pathLanguage = Common.resourcesPath().resolve(current.path());
 				Language internal = Language.from(current.path(), stream);
 				
 				// Check whether the internal version is higher than the current one
 				if(force || internal.version().compareTo(current.version()) > 0) {
 					// If so, replace the whole content, do not merge the files
 					NIO.save(pathLanguage, internal.translation().getData().toString());
+					return internal;
 				} else {
 					// Otherwise add missing fields from the internal to the current language
 					Merger.ssdf(current.translation().getData(), internal.translation().getData());
@@ -1508,6 +1526,8 @@ public final class MediaDownloader {
 			} catch(IOException ex) {
 				error(ex);
 			}
+			
+			return null;
 		}
 		
 		public static final void languages(boolean force) {
@@ -1517,44 +1537,79 @@ public final class MediaDownloader {
 		/** @since 00.02.07 */
 		private static final boolean hasInternalVersion(Theme current) {
 			try {
-				InputStreamResolver resolver = ((path) -> stream(BASE_RESOURCE, path));
-				Theme internal = Theme.Reader.readInternal("theme/" + current.name(), resolver);
+				Theme internal = Theme.Reader.readInternal(
+					"theme/" + current.name(),
+					MediaDownloader::resourceStream
+				);
+				
 				return internal.version() != Version.UNKNOWN;
-			} catch(IOException ex) {
-				// Ignore
+			} catch(Exception ex) {
+				// Ignore, e.g. an external-only theme has no internal counterpart
 			}
 			
 			return false;
 		}
 		
-		private static final void theme(Theme current, boolean force) {
+		private static final Theme theme(Theme current, boolean force) {
 			// Only internal themes can be automatically fixed since reference files
 			// are available internally and can be re-extracted.
-			if(!hasInternalVersion(current)) return;
+			if(!hasInternalVersion(current)) return null;
 			
 			try {
-				InputStreamResolver resolver = ((path) -> stream(BASE_RESOURCE, path));
-				Theme internal = Theme.Reader.readInternal("theme/" + current.name(), resolver);
 				Path pathTheme = current.externalPath();
+				Theme internal = Theme.Reader.readInternal(
+					"theme/" + current.name(),
+					MediaDownloader::resourceStream
+				);
 				
 				// Check whether the internal version is higher than the current one
 				if(force || internal.version().compareTo(current.version()) > 0) {
 					// If so, first delete all the theme files
 					NIO.deleteDir(pathTheme);
 					// Then just extract the theme files again
-					internal.extract(pathTheme.getParent(), resolver);
+					internal.extract(pathTheme.getParent(), MediaDownloader::resourceStream);
+					return Theme.Reader.readExternal(pathTheme);
 				}
 			} catch(Exception ex) {
 				error(ex);
 			}
+			
+			return null;
 		}
 		
 		public static final void themes(boolean force) {
 			ResourceRegistry.themes.values().forEach((t) -> ResourcesUpdater.theme(t, force));
 		}
 		
+		/** @since 00.02.09 */
+		private static final <T> void updateOutdated(
+			ResourceNamedRegistry<T> registry,
+			Map<String, Version> versions,
+			Function<T, String> getName,
+			Function<T, Version> getVersion,
+			Function<T, T> getReplacement
+		) {
+			for(T current : registry.values()) {
+				String name = getName.apply(current);
+				Version internalVersion = versions.get(name);
+				
+				if(internalVersion == null
+						|| internalVersion.compareTo(getVersion.apply(current)) <= 0) {
+					continue;
+				}
+				
+				T replacement = getReplacement.apply(current);
+				
+				if(replacement != null) {
+					registry.unregister(name);
+					registry.registerValue(name, replacement);
+					
+				}
+			}
+		}
+		
 		public static final void plugins() {
-			NIO.localPath(BASE_RESOURCE, "plugin");
+			// Do nothing for now
 		}
 		
 		public static final void binary() {
@@ -1566,13 +1621,13 @@ public final class MediaDownloader {
 			// 00.02.04 -> 00.02.05: Messages format update (V0 -> V1)
 			if(previousVersion.compareTo(Version.of("0.2.4")) <= 0) {
 				// Do not bother with conversion and just remove the messages.ssdf file
-				Ignore.callVoid(() -> NIO.deleteFile(NIO.localPath(BASE_RESOURCE).resolve("messages.ssdf")),
+				Ignore.callVoid(() -> NIO.deleteFile(Common.resourcesPath().resolve("messages.ssdf")),
 				                MediaDownloader::error);
 			}
 		}
 		
 		public static final void clean(Version previousVersion) {
-			Path dir = NIO.localPath(BASE_RESOURCE);
+			Path dir = Common.resourcesPath();
 			
 			// Delete the old plugins directory
 			Ignore.callVoid(() -> NIO.deleteDir(dir.resolve("plugins")), MediaDownloader::error);
@@ -1650,7 +1705,7 @@ public final class MediaDownloader {
 		
 		// To prevent some issues delete the versions.ssdf file so that
 		// all resources will have to be checked on the next start up.
-		Ignore.callVoid(() -> NIO.deleteFile(NIO.localPath(BASE_RESOURCE).resolve("versions.ssdf")),
+		Ignore.callVoid(() -> NIO.deleteFile(Common.resourcesPath().resolve("versions.ssdf")),
 		                MediaDownloader::error);
 		
 		// To prevent some issues, re-save all registered configurations
@@ -1675,7 +1730,7 @@ public final class MediaDownloader {
 			return; // Nothing to do
 		}
 		
-		Path configDir = NIO.localPath(BASE_RESOURCE).resolve("config");
+		Path configDir = Common.resourcesPath().resolve("config");
 		configurations.stream().forEach(
 			(c) -> Ignore.callVoid(
 				() -> c.writer().save(configDir.resolve(c.name() + ".ssdf")),
@@ -1702,6 +1757,25 @@ public final class MediaDownloader {
 		Ignore.callVoid(
 			() -> configuration.writer().save(Common.configurationPath()),
 			MediaDownloader::error
+		);
+	}
+	
+	/** @since 00.02.09 */
+	private static final void updateOutdatedResources() {
+		ResourcesUpdater.updateOutdated(
+			ResourceRegistry.languages,
+			InternalResources.languageVersions,
+			Language::name,
+			Language::version,
+			(c) -> ResourcesUpdater.language(c, true)
+		);
+		
+		ResourcesUpdater.updateOutdated(
+			ResourceRegistry.themes,
+			InternalResources.themeVersions,
+			Theme::name,
+			Theme::version,
+			(c) -> ResourcesUpdater.theme(c, true)
 		);
 	}
 	
@@ -1980,24 +2054,31 @@ public final class MediaDownloader {
 	
 	private static final class InternalResources {
 		
+		/** @since 00.02.09 */
+		private static final Map<String, Version> languageVersions = new HashMap<>();
+		/** @since 00.02.09 */
+		private static final Map<String, Version> themeVersions = new HashMap<>();
+		
 		public static final void addLanguage(String name, boolean isExtractable) {
 			String path = "language/" + name;
-			Language language = Language.from(path, stream(BASE_RESOURCE, path));
+			Language language = resourceStreamAction(path, (s) -> Language.from(path, s));
 			ResourceRegistry.languages.registerValue(language.name(), language, isExtractable);
+			if(isExtractable) languageVersions.put(language.name(), language.version());
 		}
 		
 		public static final void addTheme(Theme theme, boolean isExtractable) {
 			ResourceRegistry.themes.registerValue(theme.name(), theme, isExtractable);
+			if(isExtractable) themeVersions.put(theme.name(), theme.version());
 		}
 		
 		public static final void addIcon(String path, boolean isExtractable) {
-			javafx.scene.image.Image icon = new javafx.scene.image.Image(stream(BASE_RESOURCE, "icon/" + path));
+			Image icon = resourceStreamAction("icon/" + path, Image::new);
 			ResourceRegistry.icons.registerValue(path, icon, isExtractable);
 		}
 		
 		@SuppressWarnings("unused")
 		public static final void addImage(String path, boolean isExtractable) {
-			javafx.scene.image.Image image = new javafx.scene.image.Image(stream(BASE_RESOURCE, "image/" + path));
+			Image image = resourceStreamAction("image/" + path, Image::new);
 			ResourceRegistry.images.registerValue(path, image, isExtractable);
 		}
 		
@@ -2016,12 +2097,10 @@ public final class MediaDownloader {
 		}
 		
 		private static final <T> List<String> extract(ResourceNamedRegistry<T> registry, String prefix, String suffix,
-				String pathDest) {
+				Path pathDest) {
 			List<String> extracted = new ArrayList<>();
 			if(registry.isEmpty()) return extracted; // Do not create the resource subfolder when no resources are present
 			
-			InputStreamResolver inputStreamResolver = ((path) -> stream(BASE_RESOURCE, path));
-			Path folder = Path.of(pathDest);
 			for(Entry<String, ResourceRegistryEntry<T>> entry : registry) {
 				String name = entry.getKey();
 				ResourceRegistryEntry<T> resource = entry.getValue();
@@ -2033,15 +2112,15 @@ public final class MediaDownloader {
 				T value = resource.value();
 				try {
 					if(value instanceof Extractable) {
-						((Extractable) value).extract(folder, inputStreamResolver);
+						((Extractable) value).extract(pathDest, MediaDownloader::resourceStream);
 					} else {
 						String path = prefix + name + suffix;
-						Path   file = folder.resolve(name + suffix);
+						Path   file = pathDest.resolve(name + suffix);
 						if(!NIO.exists(file)) {
 							// Ensure that the parent directory exists
 							NIO.createDir(file.getParent());
 							// Copy the internal resource's bytes to the destination file
-							NIO.copy(stream(BASE_RESOURCE, path), file);
+							resourceStreamActionVoid(path, (s) -> NIO.copy(s, file));
 						}
 					}
 					
@@ -2060,14 +2139,14 @@ public final class MediaDownloader {
 		}
 		
 		public static final void ensure() {
-			String baseDest = PathSystem.getFullPath(BASE_RESOURCE);
+			Path baseDest = Common.resourcesPath();
 			// Ensure the folder is existent
-			Ignore.callVoid(() -> NIO.createDir(Path.of(baseDest)), MediaDownloader::error);
+			Ignore.callVoid(() -> NIO.createDir(baseDest), MediaDownloader::error);
 			// Extract the internal resources to the destination folder
-			clear(ResourceRegistry.languages, extract(ResourceRegistry.languages, "language/", ".ssdf", baseDest + "language/"));
-			clear(ResourceRegistry.themes,    extract(ResourceRegistry.themes,    "theme/",    "",      baseDest + "theme/"));
-			clear(ResourceRegistry.icons,     extract(ResourceRegistry.icons,     "icon/",     "",      baseDest + "icon/"));
-			clear(ResourceRegistry.images,    extract(ResourceRegistry.images,    "image/",    "",      baseDest + "image/"));
+			clear(ResourceRegistry.languages, extract(ResourceRegistry.languages, "language/", ".ssdf", baseDest.resolve("language/")));
+			clear(ResourceRegistry.themes,    extract(ResourceRegistry.themes,    "theme/",    "",      baseDest.resolve("theme/")));
+			clear(ResourceRegistry.icons,     extract(ResourceRegistry.icons,     "icon/",     "",      baseDest.resolve("icon/")));
+			clear(ResourceRegistry.images,    extract(ResourceRegistry.images,    "image/",    "",      baseDest.resolve("image/")));
 		}
 	}
 	
@@ -2116,7 +2195,7 @@ public final class MediaDownloader {
 		
 		private static final Language getDefaultLanguage() {
 			String path = "language/english.ssdf";
-			return Language.from(path, stream(BASE_RESOURCE, path));
+			return resourceStreamAction(path, (s) -> Language.from(path, s));
 		}
 		
 		public static final boolean checkLanguage(Language language) {
@@ -2147,11 +2226,11 @@ public final class MediaDownloader {
 	}
 	
 	private static final void loadExternalResources() {
-		Path basePath      = NIO.localPath(BASE_RESOURCE);
-		Path pathLanguages = NIO.path(basePath, "language/");
-		Path pathThemes    = NIO.path(basePath, "theme/"   );
-		Path pathIcons     = NIO.path(basePath, "icon/"    );
-		Path pathImages    = NIO.path(basePath, "image/"   );
+		Path basePath      = Common.resourcesPath();
+		Path pathLanguages = basePath.resolve("language/");
+		Path pathThemes    = basePath.resolve("theme/"   );
+		Path pathIcons     = basePath.resolve("icon/"    );
+		Path pathImages    = basePath.resolve("image/"   );
 		ExternalResourcesLoader.add(ResourceRegistry.languages, ExternalResources::findLanguages, pathLanguages);
 		ExternalResourcesLoader.add(ResourceRegistry.themes,    ExternalResources::findThemes,    pathThemes);
 		ExternalResourcesLoader.add(ResourceRegistry.icons,     ExternalResources::findIcons,     pathIcons);
@@ -2189,7 +2268,7 @@ public final class MediaDownloader {
 	}
 	
 	private static final void disposeExternalResources() {
-		Path pathBase = NIO.localPath(BASE_RESOURCE);
+		Path pathBase = Common.resourcesPath();
 		try {
 			NIO.deleteDir(pathBase.resolve("language"));
 			NIO.deleteDir(pathBase.resolve("theme"));
@@ -2418,7 +2497,7 @@ public final class MediaDownloader {
 			return; // No plugins should be loaded
 		}
 		
-		Path dir = NIO.localPath(BASE_RESOURCE, "plugin");
+		Path dir = Common.resourcesPath().resolve("plugin");
 		
 		// Ignore, if no such folder exists
 		if(!NIO.exists(dir)) return;
@@ -2552,7 +2631,7 @@ public final class MediaDownloader {
 			private DefaultLanguage() {}
 			
 			private static final Language obtainInstance() {
-				try(InputStream stream = stream("/resources/language", "/english.ssdf")) {
+				try(InputStream stream = resourceStream("language/english.ssdf")) {
 					return Language.from("", stream);
 				} catch(IOException ex) {
 					throw new IllegalStateException("Failed to obtain the default language", ex);
