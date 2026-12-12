@@ -1,11 +1,12 @@
 [
   {
     "name": "application",
-    "version": "0.2.9-dev.27.alpha.3",
+    "version": "0.2.9-dev.27.alpha.4",
     "filename": "media-downloader.jar",
     "dependencies": [
       "jre:>=11.0.26+9",
-      "ffmpeg:>=7.0,<=7.2",
+      "ffmpeg:>=9.1.0-custom.1",
+      "mkvmerge:>=104.0.0-custom.1",
       "windows@pssuspend:>=1.08",
       "infomas-asl:>=3.0.6-dev.0+local",
       "jsoup:>=1.11.3",
@@ -13,6 +14,7 @@
       "sune-process-api:>=2.2.3",
       "sune-utils-load:>=4.0.0",
       "plugin.drm:<=${version_base}",
+      "plugin.mdi:<=${version_base}",
       "plugin.downloader.smf:<=${version_base}",
       "plugin.downloader.wms:<=${version_base}",
       "plugin.drm_engine.ceskatelevize:<=${version_base}",
