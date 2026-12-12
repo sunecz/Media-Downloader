@@ -15,6 +15,8 @@ public abstract class FormField<T> {
 	protected final FormFieldType type;
 	protected final String name;
 	protected final String title;
+	/** @since 00.02.09 */
+	protected String description;
 	
 	public FormField(T property, FormFieldType type, String name, String title) {
 		this.property = Objects.requireNonNull(property);
@@ -52,5 +54,15 @@ public abstract class FormField<T> {
 	/** @since 00.02.07 */
 	public String title() {
 		return title;
+	}
+	
+	/** @since 00.02.09 */
+	public void description(String description) {
+		this.description = description;
+	}
+	
+	/** @since 00.02.09 */
+	public String description() {
+		return description;
 	}
 }

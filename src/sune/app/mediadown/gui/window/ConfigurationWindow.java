@@ -346,6 +346,7 @@ public class ConfigurationWindow extends DraggableWindow<BorderPane> {
 		FormField<ConfigurationFormFieldProperty> field = getFormField(
 			entry.configuration(), entry.property(), entry.name(), entry.title()
 		);
+		field.description(entry.description());
 		field.value(entry.property().toNode());
 		return field;
 	}
@@ -453,13 +454,16 @@ public class ConfigurationWindow extends DraggableWindow<BorderPane> {
 		private final ConfigurationProperty<?> property;
 		private final String name;
 		private final String title;
+		/** @since 00.02.09 */
+		private final String description;
 		
 		public ConfigurationPropertyEntry(Configuration configuration, ConfigurationProperty<?> property, String name,
-		        String title) {
+		        String title, String description) {
 			this.configuration = configuration;
 			this.property = property;
 			this.name = name;
 			this.title = title;
+			this.description = description;
 		}
 		
 		@Override
@@ -471,6 +475,7 @@ public class ConfigurationWindow extends DraggableWindow<BorderPane> {
 		public ConfigurationProperty<?> property() { return property; }
 		public String name() { return name; }
 		public String title() { return title; }
+		public String description() { return description; }
 	}
 	
 	/** @since 00.02.08 */
@@ -497,8 +502,21 @@ public class ConfigurationWindow extends DraggableWindow<BorderPane> {
 				ConfigurationProperty<?> property = entry.getValue();
 				if(property.isHidden()) continue;
 				String name = (formName != null ? formName + '.' : "") + entry.getKey();
-				String title = translation.getSingle("fields." + name.replaceFirst(regexConfigName, ""));
-				entries.add(new ConfigurationPropertyEntry(configuration, property, name, title));
+				String key = "fields." + name.replaceFirst(regexConfigName, "");
+				String title, description = null;
+				
+				// Either an object with title and description, or just the title string
+				if(translation.hasCollection(key) && translation.hasSingle(key + ".title")) {
+					title = translation.getSingle(key + ".title");
+					
+					if(translation.hasSingle(key + ".description")) {
+						description = translation.getSingle(key + ".description");
+					}
+				} else {
+					title = translation.getSingle(key);
+				}
+				
+				entries.add(new ConfigurationPropertyEntry(configuration, property, name, title, description));
 			}
 			
 			return entries;

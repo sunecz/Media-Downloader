@@ -4,12 +4,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import javafx.geometry.Insets;
 import javafx.geometry.VPos;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.Pane;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 
 public class FormBuilder {
 	
@@ -36,6 +38,19 @@ public class FormBuilder {
 		GridPane.setValignment(lblTitle, VPos.TOP);
 		GridPane.setHgrow(node, Priority.ALWAYS);
 		++row;
+		
+		String description = field.description();
+		if(description != null && !description.isEmpty()) {
+			Label lblDescription = new Label(description);
+			lblDescription.getStyleClass().add("form-field-description");
+			lblDescription.setWrapText(true);
+			lblDescription.setMinHeight(Region.USE_PREF_SIZE);
+			form.paneFields().getChildren().add(lblDescription);
+			GridPane.setConstraints(lblDescription, 0, row, 2, 1);
+			GridPane.setHgrow(lblDescription, Priority.ALWAYS);
+			GridPane.setMargin(lblDescription, new Insets(-5.0, 0.0, 0.0, 0.0));
+			++row;
+		}
 	}
 	
 	private final void addGroupGUI(Form form, Form group) {

@@ -40,6 +40,11 @@
 	-fx-translate-y: 0;
 }
 
+.form-field-description {
+	-fx-text-fill: lightgray;
+	-fx-font-size: 0.9em;
+}
+
 .table-view.column-count-1 .column-header-background {
 	-fx-min-height: 0;
 	-fx-pref-height: 0;
