@@ -1824,6 +1824,17 @@ public final class MediaDownloader {
 				NIO.deleteFile(NIO.localPath("resources/versions.ssdf"));
 			}
 		);
+
+		// The FFmpeg component does not ship FFprobe anymore
+		UpdateTriggers.OfApplication.add(
+			UpdateTriggers.OfApplication.Stage.EARLY,
+			Version.ZERO,
+			Version.of("0.2.9-dev.27.alpha.5"),
+			() -> {
+				NIO.deleteFile(NIO.localPath("resources/binary/ffprobe"));
+				NIO.deleteFile(NIO.localPath("resources/binary/ffprobe.exe"));
+			}
+		);
 	}
 	
 	/** @since 00.02.09 */
