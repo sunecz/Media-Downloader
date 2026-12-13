@@ -906,20 +906,10 @@ public final class MediaDownloader {
 			public InitializationState run(Arguments args) {
 				checkExternalResources();
 				addAutomaticLanguage();
-				return new UpdateResources();
+				return new CleanUpDeletedPaths();
 			}
 			
 			@Override public String getTitle() { return "Checking external resources..."; }
-		}
-		
-		private static final class UpdateResources implements InitializationState {
-			
-			@Override
-			public InitializationState run(Arguments args) {
-				updateOutdatedResources();
-				updateResourcesIfVersionChanged();
-				return new CleanUpDeletedPaths();
-			}
 		}
 		
 		private static final class CleanUpDeletedPaths implements InitializationState {
@@ -976,6 +966,16 @@ public final class MediaDownloader {
 					error(ex);
 				}
 				
+				return new UpdateResources();
+			}
+		}
+		
+		private static final class UpdateResources implements InitializationState {
+			
+			@Override
+			public InitializationState run(Arguments args) {
+				updateOutdatedResources();
+				updateResourcesIfVersionChanged();
 				return new InitializeGUIDefaults();
 			}
 		}
@@ -1453,7 +1453,13 @@ public final class MediaDownloader {
 	
 	private static final class ResourcesUpdater {
 		
-		private static final Set<String> keepFiles = Set.of("messages.ssdf", "cm.store", "crd.store");
+		private static final Set<String> keepFiles = Set.of(
+			"messages.ssdf",
+			"cm.store",
+			"crd.store",
+			Path.of(Common.manifestName()).getFileName().toString(),
+			Path.of(Common.deletedIndexName()).getFileName().toString()
+		);
 		
 		public static final void configuration(Version previousVersion) {
 			Path configPath = Common.configurationPath();
