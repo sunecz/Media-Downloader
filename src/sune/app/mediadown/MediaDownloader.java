@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.jar.JarFile;
 import java.util.logging.Level;
 import java.util.regex.Matcher;
 import java.util.stream.Collectors;
@@ -268,28 +269,42 @@ public final class MediaDownloader {
 		private final Artifacts artifacts;
 		private final Manifest.ComponentChanges updatedComponents;
 		private final Path root;
+		private final Manifest manifest;
 		
 		public ArtifactsCheckState(
 			Artifacts artifacts,
 			Manifest.ComponentChanges updatedComponents,
-			Path root
+			Path root,
+			Manifest manifest
 		) {
 			this.artifacts = Objects.requireNonNull(artifacts);
 			this.updatedComponents = Objects.requireNonNull(updatedComponents);
 			this.root = Objects.requireNonNull(root);
+			this.manifest = manifest;
 		}
 		
 		public static final ArtifactsCheckState empty(Channel channel) {
 			return new ArtifactsCheckState(
 				Artifacts.empty(channel),
 				Manifest.ComponentChanges.empty(),
-				Common.rootPath()
+				Common.rootPath(),
+				null
+			);
+		}
+		
+		public ArtifactsCheckState withoutUpdatedComponents() {
+			return new ArtifactsCheckState(
+				artifacts,
+				Manifest.ComponentChanges.empty(),
+				root,
+				manifest
 			);
 		}
 		
 		public Artifacts artifacts() { return artifacts; }
 		public Manifest.ComponentChanges updatedComponents() { return updatedComponents; }
 		public Path root() { return root; }
+		public Manifest manifest() { return manifest; }
 		public boolean isRemoteEmpty() { return artifacts.isRemoteEmpty(); }
 	}
 	
@@ -490,9 +505,12 @@ public final class MediaDownloader {
 						handle.onExit().get();
 					}
 					
-					// Copy the new (current) JAR file to the required one
+					// Copy the new (current) JAR file to the required one. Go through a temporary
+					// file, so that an interruption cannot leave a half-written JAR file.
 					setText("Replacing the old JAR file...");
-					NIO.copyFile(newPath, oldPath);
+					Path tempPath = oldPath.resolveSibling(oldPath.getFileName() + ".part");
+					NIO.copyFile(newPath, tempPath);
+					NIO.moveForce(tempPath, oldPath);
 					
 					// Launch the previous process again
 					setText("Launching the new version...");
@@ -500,7 +518,13 @@ public final class MediaDownloader {
 					runCommand = new String(Base64.getDecoder().decode(runCommand), Shared.CHARSET);
 					runCommand += " --jar-update-finish";
 					runCommand += " --is-jar-update";
-					runCommand += " --jar-previous-version '" + args.getValue("jar-previous-version") + "'";
+					
+					String jarPreviousVersion = args.getValue("jar-previous-version");
+					
+					if(jarPreviousVersion != null) {
+						runCommand += " --jar-previous-version '" + jarPreviousVersion + "'";
+					}
+					
 					SelfProcess.launch(runCommand);
 					
 					// Exit normally
@@ -603,12 +627,11 @@ public final class MediaDownloader {
 					finalManifest = finalManifest.replaceComponents(skipComponents, manifest);
 				}
 				
-				finalManifest.writeTo(manifestPath);
-				
 				artifactsCheckState = new ArtifactsCheckState(
 					artifacts,
 					changedComponents.removeAll(skipComponents),
-					root
+					root,
+					finalManifest
 				);
 			}
 			
@@ -683,6 +706,10 @@ public final class MediaDownloader {
 					artifacts.download(downloader);
 				}
 				
+				// Persist the manifest only now, otherwise a failed download would be recorded
+				// as installed and never retried.
+				artifactsCheckState.manifest().writeTo(Common.manifestPath());
+				
 				if(!deletedPaths.isEmpty()) {
 					String content = (
 						deletedPaths.stream()
@@ -699,6 +726,8 @@ public final class MediaDownloader {
 				try {
 					doRun(args);
 				} catch(Exception ex) {
+					// Do not report components as updated when they were not
+					artifactsCheckState = artifactsCheckState.withoutUpdatedComponents();
 					error(ex);
 				}
 				
@@ -767,10 +796,26 @@ public final class MediaDownloader {
 		/** @since 00.02.09 */
 		private static final class CheckVersion implements InitializationState {
 			
+			private static final boolean isValidApplicationJar(Path path) {
+				try(JarFile jar = new JarFile(path.toFile())) {
+					java.util.jar.Manifest manifest = jar.getManifest();
+					return manifest != null
+								&& manifest.getMainAttributes().getValue("Main-Class") != null;
+				} catch(IOException ex) {
+					return false;
+				}
+			}
+			
 			private final void doRun(Arguments args) throws Exception {
 				Path newPath = Common.newJarPath();
 				
 				if(args.has("jar-update-finish") || !NIO.exists(newPath)) {
+					return;
+				}
+				
+				// A leftover invalid JAR file must not prevent the application from starting
+				if(!isValidApplicationJar(newPath)) {
+					NIO.deleteFile(newPath);
 					return;
 				}
 				
@@ -1492,7 +1537,9 @@ public final class MediaDownloader {
 					writer.set(ApplicationConfiguration.PROPERTY_THEME, Theme.ofDefault().name());
 				}
 				
-				if(previousVersion.compareTo(Version.of("0.2.7-dev.10")) <= 0) {
+				// Unknown previous version must not reset the user's configuration setting
+				if(previousVersion != Version.UNKNOWN
+						&& previousVersion.compareTo(Version.of("0.2.7-dev.10")) <= 0) {
 					// Uncheck resources integrity checking
 					writer.set(ApplicationConfiguration.PROPERTY_CHECK_RESOURCES_INTEGRITY, false);
 				}
@@ -2280,8 +2327,12 @@ public final class MediaDownloader {
 	private static final boolean isCheckIntegrityEnabled() {
 		// Always check integrity when the application is updated to ensure valid files,
 		// but still respect the no-update flag.
+		// An unknown previous version means the old update system, where files are not tracked,
+		// thus they need to be checked to be sure.
 		return AppArguments.isUpdateEnabled()
-					&& (!VERSION.equals(previousVersion) || configuration.isCheckResourcesIntegrity());
+					&& (previousVersion == Version.UNKNOWN
+							|| !VERSION.equals(previousVersion)
+							|| configuration.isCheckResourcesIntegrity());
 	}
 	
 	private static final void disposeExternalResources() {

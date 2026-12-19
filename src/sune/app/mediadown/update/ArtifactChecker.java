@@ -1,15 +1,7 @@
 package sune.app.mediadown.update;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Objects;
 
 import sune.app.mediadown.event.Event;
@@ -21,8 +13,6 @@ import sune.app.mediadown.util.NIO;
 /** @since 00.02.09 */
 public class ArtifactChecker implements EventBindable<ArtifactCheckEvent> {
 	
-	protected final Map<DigestType, MessageDigest> mds = new HashMap<>();
-	protected final ByteBuffer buf = ByteBuffer.allocateDirect(8192);
 	protected final EventRegistry<ArtifactCheckEvent> eventRegistry = new EventRegistry<>();
 	
 	protected final Path root;
@@ -31,32 +21,6 @@ public class ArtifactChecker implements EventBindable<ArtifactCheckEvent> {
 	public ArtifactChecker(Path root) {
 		this.root = Objects.requireNonNull(root);
 		this.context = new Context();
-	}
-	
-	protected MessageDigest messageDigestOf(Digest digest) throws IOException {
-		try {
-			return mds.computeIfAbsent(digest.type(), (type) -> {
-				try {
-					return MessageDigest.getInstance(type.algorithm());
-				} catch(NoSuchAlgorithmException ex) {
-					throw new RuntimeException(ex);
-				}
-			});
-		} catch(RuntimeException ex) {
-			throw new IOException(ex.getCause());
-		}
-	}
-	
-	protected byte[] computeHash(Path path, MessageDigest md) throws IOException {
-		try(FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) {
-			while(channel.read(buf) != -1) {
-				buf.flip();
-				md.update(buf);
-				buf.clear();
-			}
-			
-			return md.digest();
-		}
 	}
 	
 	protected ArtifactCheckResult doCheckExistanceOnly(Artifact artifact) throws IOException {
@@ -76,10 +40,7 @@ public class ArtifactChecker implements EventBindable<ArtifactCheckEvent> {
 			return ArtifactCheckResult.MISSING;
 		}
 		
-		Digest digest = artifact.digest();
-		byte[] remoteDigest = computeHash(path, messageDigestOf(digest));
-		
-		if(!Arrays.equals(digest.value(), remoteDigest)) {
+		if(!artifact.digest().matches(path)) {
 			return ArtifactCheckResult.MISMATCH;
 		}
 		
