@@ -1,7 +1,7 @@
 [
   {
     "name": "application",
-    "version": "0.2.9-dev.27.alpha.4",
+    "version": "0.2.9-dev.27.rc.1",
     "filename": "media-downloader.jar",
     "dependencies": [
       "jre:>=11.0.26+9",
@@ -12,7 +12,6 @@
       "jsoup:>=1.11.3",
       "sune-memory:>=2.0.3",
       "sune-process-api:>=2.2.3",
-      "sune-utils-load:>=4.0.0",
       "plugin.drm:<=${version_base}",
       "plugin.mdi:<=${version_base}",
       "plugin.downloader.smf:<=${version_base}",
