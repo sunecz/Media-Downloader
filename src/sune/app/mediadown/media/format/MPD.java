@@ -489,6 +489,23 @@ public final class MPD {
 			
 			String mimeType = element.attr("mimeType");
 			
+			// The mimeType may be specified only in the Representation element, or not at all.
+			if(mimeType.isEmpty()) {
+				Element elementRepresentation = element.getElementsByTag(Representation.NODE_NAME).first();
+				
+				if(elementRepresentation != null) {
+					mimeType = elementRepresentation.attr("mimeType");
+				}
+				
+				if(mimeType.isEmpty()) {
+					String contentType = element.attr("contentType");
+					
+					if(contentType.equals("video") || contentType.equals("audio")) {
+						mimeType = contentType + "/mp4"; // Assume MP4
+					}
+				}
+			}
+			
 			// Ignore non-video and non-audio adaptation sets
 			if(!mimeType.startsWith("video/") && !mimeType.startsWith("audio/")) {
 				return null;
